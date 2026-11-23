@@ -1,8 +1,8 @@
 // ==UserScript==
-// @name         بوت إدارة بلو سكاي v1.0.20 PRO
-// @name:en      Bluesky Bot Manager v1.0.20 PRO
+// @name         بوت إدارة بلو سكاي v1.0.25 PRO
+// @name:en      Bluesky Bot Manager v1.0.25 PRO
 // @namespace    https://github.com/HeroMax7411/bluesky-bot
-// @version      1.0.20
+// @version      1.0.25
 // @description  بوت إدارة بلو سكاي الاحترافي - رد تلقائي + 30 ميزة
 // @description:en Professional Bluesky bot - auto reply + 30 features
 // @author       Sayed Alhlwani
@@ -19,32 +19,39 @@
 // @connect      bsky.social
 // @connect      api.github.com
 // @connect      raw.githubusercontent.com
+// @connect      api.telegram.org
+// @connect      discord.com
+// @connect      discordapp.com
 // @run-at       document-end
 // @noframes
 // ==/UserScript==
 
 /* ══════════════════════════════════════════════════════════════════
-   v1.0.20 — Hardened security + reliability release:
-   - تشفير AES-GCM 256 + PBKDF2 بدل XOR
-   - إزالة getDecryptedPass تماماً
-   - عدم كشف كلمة المرور في DOM
-   - حماية من Prototype Pollution
-   - Sessions في closure خاص
-   - تحقق SHA-256 للتحديثات
-   - إزالة handle من تقارير GitHub
+   v1.0.25 — ثيم ليلي جديد: ثلاثة أنماط (ليلي أزرق / OLED / أورورا)، تبويبات شبكية، مفاتيح تبديل، بطاقات زجاجية، نقطة حالة التشغيل، واجهة RTL
+   v1.0.24 — API/أتمتة/محتوى: وضع API، تفاعل بالكلمات، إلغاء متابعة API، حماية تلقائية وتسخين، إشراف، Thread/اقتباس/RSS/نشر دوري، نمو المتابعين وأفضل المنشورات، تنبيهات Telegram/Discord
+   v1.0.23 — مراجعة شاملة: طلبات الشبكة عبر GM_xmlhttpRequest، زر النشر الصحيح في المحرر، رد متابعة عبر API،
+             facets للهاشتاجات والروابط، تتبّع/إلغاء متابعة لحسابي فقط، إصلاح تبديل الحسابات، إغلاق المحرر العالق
+   v1.0.22 — إعادة كتابة الرد على الرسائل (قائمة محادثات حيّة، منع الرد على النفس، تهدئة 6 ساعات، Enter كبديل)
+   v1.0.21 — إصلاحات التوافق مع bsky.app:
+   - الحدود اليومية لم تعد تحجب رد المتابعة/إعجاب المعلّقين/ردود الإشعارات
+   - إضافة NS.refreshSessionFor (كانت مفقودة وتكسر تجديد الجلسة)
+   - Shift+B لا يعمل أثناء الكتابة في الحقول
+   - NS.fire بترتيب أحداث طبيعي وبدون view
+   - التحقق من نجاح الإعجاب/المتابعة عبر الحاوية
+   - إلغاء المتابعة المباشر بدون نافذة تأكيد
+   - إيجاد صندوق الكتابة composerTextInput بدقة
+   - تشغيل أسرع (لا ينتظر main/splash)
    ══════════════════════════════════════════════════════════════════ */
 
-/* ═══════════════════════════════════════════════════════════
-   src/core.js — الأساسيات
-   ═══════════════════════════════════════════════════════════ */
+/* ═══════════════════ core ═══════════════════ */
 (function () {
     'use strict';
 
-    if (window.__BSKY && window.__BSKY.version === '1.0.20') return;
+    if (window.__BSKY && window.__BSKY.version === '1.0.25') return;
 
     const NS = window.__BSKY = window.__BSKY || {};
 
-    NS.version = '1.0.20';
+    NS.version = '1.0.25';
     NS.GITHUB_REPO = 'HeroMax7411/bluesky-bot';
     NS.GITHUB_ISSUES_URL = `https://github.com/${NS.GITHUB_REPO}/issues/new`;
     NS.DEV_URL = 'https://sayedalhlwani.blogspot.com/';
@@ -67,7 +74,7 @@
     NS.esc = s => String(s == null ? '' : s).replace(/[&<>"']/g,
         c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 
-    // ✅ إصلاح Prototype Pollution: تعيين آمن يتجاهل المفاتيح الخطرة
+    // حماية من Prototype Pollution
     const BLOCKED_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
     NS.safeAssign = function (target, ...sources) {
         if (!target || typeof target !== 'object') target = {};
@@ -87,6 +94,49 @@
                 GM_notification({ title, text, timeout: 4000 });
             }
         } catch (e) {}
+    };
+
+    // ✅ طلبات الشبكة عبر GM_xmlhttpRequest (تتجاوز CSP/CORS الخاصة بالصفحة) مع بديل fetch
+    NS.http = function (url, opts) {
+        opts = opts || {};
+        if (typeof GM_xmlhttpRequest !== 'function') return fetch(url, opts);
+        return new Promise((resolve, reject) => {
+            try {
+                GM_xmlhttpRequest({
+                    method: opts.method || 'GET', url,
+                    headers: opts.headers || {},
+                    data: opts.body,
+                    responseType: 'text', timeout: 30000,
+                    onload: r => resolve({
+                        ok: r.status >= 200 && r.status < 300, status: r.status,
+                        text: async () => r.responseText || '',
+                        json: async () => JSON.parse(r.responseText || 'null')
+                    }),
+                    onerror: () => reject(new Error('خطأ في الشبكة')),
+                    ontimeout: () => reject(new Error('انتهت مهلة الطلب'))
+                });
+            } catch (e) { reject(e); }
+        });
+    };
+
+    // ✅ Facets للروابط والهاشتاجات (بدونها تُنشر كنص عادي غير قابل للنقر)
+    NS.buildFacets = function (text) {
+        const enc = new TextEncoder(), facets = [];
+        const bi = i => enc.encode(text.slice(0, i)).length;
+        let m;
+        const urlRx = /https?:\/\/[^\s<>"']+[^\s<>"'.,;:!?)\]}،؛]/g;
+        while ((m = urlRx.exec(text))) {
+            facets.push({ index: { byteStart: bi(m.index), byteEnd: bi(m.index + m[0].length) },
+                features: [{ $type: 'app.bsky.richtext.facet#link', uri: m[0] }] });
+        }
+        const tagRx = /(^|\s)(#[^\s#.,;:!?'"()\[\]{}،؛]+)/g;
+        while ((m = tagRx.exec(text))) {
+            const start = m.index + m[1].length, tag = m[2].slice(1);
+            if (!tag || tag.length > 64) continue;
+            facets.push({ index: { byteStart: bi(start), byteEnd: bi(start + m[2].length) },
+                features: [{ $type: 'app.bsky.richtext.facet#tag', tag }] });
+        }
+        return facets;
     };
 
     let errorLog = [];
@@ -109,7 +159,6 @@
                 t: Date.now(), version: NS.version,
                 message: 'Unknown', stack: '',
                 context: String(context || '').slice(0, 200),
-                // ✅ لم نعد نخزّن الـ URL الكامل ولا الـ handle افتراضياً
                 handle: ''
             };
             if (err) {
@@ -118,14 +167,15 @@
             }
             NS.errorLog.push(entry);
             NS.saveErrorLog();
+            if (NS.notifyError) NS.notifyError(entry.message);
             console.error('🔴 خطأ:', entry);
         } catch (f) {}
     };
 
+    // أُزيل 'is not a function' و 'Cannot read properties of undefined' حتى لا تُخفى أخطاء حقيقية
     const IGNORED_ERRORS = [
         'Script error', 'ResizeObserver loop', 'Non-Error promise rejection',
         'Load failed', 'NetworkError', 'Failed to fetch', 'AbortError',
-        'Cannot read properties of undefined', 'is not a function',
         'Extension context invalidated', 'message channel closed',
         'A listener indicated an asynchronous response'
     ];
@@ -176,7 +226,6 @@
         `).join('');
     };
 
-    // ✅ إزالة handle من التقرير — لا نُسرّب هوية المستخدم
     NS.reportErrorToGitHub = function () {
         const errors = NS.errorLog.slice(-5);
         if (!errors.length) { alert('✅ لا توجد أخطاء'); return; }
@@ -263,6 +312,20 @@
         worldEvents: false,
         mlPreferences: false, actionPerf: {},
 
+        // ── v1.0.25: API / أتمتة / محتوى / حماية ──
+        apiMode: false,
+        apiFeedUri: 'at://did:plc:z72i7hdynmk6r22z27h6tvur/app.bsky.feed.generator/whats-hot',
+        apiPerRunLikes: 5,
+        kwEnabled: false, kwQueries: '', kwLike: true, kwFollow: false, kwMaxPerRun: 5, kwEveryMin: 10, kwIdx: 0,
+        apiUnfollow: false, apiUnfollowMax: 10, apiUnfollowGraceDays: 3, whitelist: '', dailyLimitUnfollows: 50,
+        autoSafety: true, rampUp: true, botStartedAt: 0, safetyPauseUntil: 0, safetyReason: '',
+        bestRepostEnabled: false, bestRepostEveryDays: 7, bestRepostMinDays: 30, bestRepostLast: 0, bestReposted: [],
+        modEnabled: false, modKeywords: '', modNoAvatar: false, modMinAgeDays: 7, modAction: 'mute', modMaxPerRun: 5, modDone: [],
+        recurring: [],
+        rssEnabled: false, rssUrl: '', rssIntervalMin: 60, rssTemplate: '{title}\n\n{link}', rssSeen: [], rssInit: false,
+        notifyEnabled: false, notifyMentions: true, notifyFollows: false, notifyErrors: true, notifySeenAt: '', secrets: {},
+        growth: [], trackGrowth: true,
+
         autoUpdateCheck: true,
 
         likeRatio: 100, followRatio: 100,
@@ -288,19 +351,17 @@
     let savedObj = {};
     try { savedObj = JSON.parse(savedRaw || '{}') || {}; } catch (e) {}
 
-    // ✅ استخدام safeAssign لمنع Prototype Pollution
-    NS.state = NS.safeAssign({}, NS.defaultState, savedObj);
+    // نسخة عميقة من الافتراضي حتى لا تتشارك الكائنات المتداخلة مع defaultState
+    NS.state = NS.safeAssign({}, JSON.parse(JSON.stringify(NS.defaultState)), savedObj);
 
     if (savedRaw === null) NS.state.collapsed = false;
 
-    // لا نكشف حالة البوت على window لتقليل سطح الهجوم.
-
     ['unfollowedUsers','processedLikes','processedFollows','processedFollowBacks',
      'processedCommentLikes','processedNotifReplies','processedMessages','processedReposts',
-     'processedPosts','activityLog','scheduledPosts','knownFollowers','engagerQueue']
+     'processedPosts','activityLog','scheduledPosts','knownFollowers','engagerQueue','bestReposted','modDone','recurring','rssSeen','growth']
         .forEach(k => { if (!Array.isArray(NS.state[k])) NS.state[k] = []; });
 
-    ['dailyCounters','replyPerf','actionPerf','engagerAttempts','calendar','panelSize']
+    ['dailyCounters','replyPerf','actionPerf','engagerAttempts','calendar','panelSize','secrets']
         .forEach(k => { if (!NS.state[k] || typeof NS.state[k] !== 'object') NS.state[k] = k === 'calendar' ? Object.assign({}, NS.defaultState.calendar) : (k === 'panelSize' ? { w: 400, h: 600 } : {}); });
 
     let savedStats = null;
@@ -315,7 +376,8 @@
     try { NS.profiles = JSON.parse(localStorage.getItem(NS.PROFILES_KEY) || '[]'); } catch (e) { NS.profiles = []; }
     if (!Array.isArray(NS.profiles)) NS.profiles = [];
     NS.profiles = NS.profiles.filter(p => p && typeof p === 'object' && typeof (p.handle || (p.settings && p.settings.myHandle) || '') === 'string');
-    NS.activeProfileIdx = 0;
+    NS.activeProfileIdx = NS.profiles.findIndex(p =>
+        !!NS.state.myHandle && String(p.handle || (p.settings && p.settings.myHandle) || '').toLowerCase() === String(NS.state.myHandle).toLowerCase());
 
     NS.loopGeneration = 0;
     NS.activeLoopId = null;
@@ -343,6 +405,10 @@
         if (Array.isArray(NS.state.unfollowedUsers)) NS.state.unfollowedUsers = NS.state.unfollowedUsers.slice(-300);
         if (Array.isArray(NS.state.activityLog)) NS.state.activityLog = NS.state.activityLog.slice(-500);
         if (Array.isArray(NS.state.knownFollowers)) NS.state.knownFollowers = NS.state.knownFollowers.slice(-2000);
+        if (Array.isArray(NS.state.rssSeen)) NS.state.rssSeen = NS.state.rssSeen.slice(-500);
+        if (Array.isArray(NS.state.bestReposted)) NS.state.bestReposted = NS.state.bestReposted.slice(-200);
+        if (Array.isArray(NS.state.modDone)) NS.state.modDone = NS.state.modDone.slice(-500);
+        if (Array.isArray(NS.state.growth)) NS.state.growth = NS.state.growth.slice(-365);
 
         if (Array.isArray(NS.state.scheduledPosts)) {
             NS.state.scheduledPosts = NS.state.scheduledPosts.map(p => {
@@ -402,6 +468,7 @@
     let logDirty = false, logRenderScheduled = false;
     NS.pushLog = function (type, detail) {
         NS.state.activityLog.push({ t: Date.now(), type, detail });
+        if (NS.safetyObserve) NS.safetyObserve(type);
         NS.saveSettings();
         logDirty = true;
         if (!logRenderScheduled) {
@@ -447,9 +514,14 @@
             replies: NS.state.dailyLimitReplies, messages: NS.state.dailyLimitMessages,
             posts: NS.state.dailyLimitPosts, reposts: NS.state.dailyLimitReposts,
             engagerFollows: NS.state.dailyLimitFollows21,
+            unfollows: NS.state.dailyLimitUnfollows,
         };
-        const limit = Number(limits[key]);
+        // مفاتيح بلا حد مخصص (followBacks / commentLikes / notifReplies) لا تُحجب
+        if (!(key in limits)) return true;
+        let limit = Number(limits[key]);
         if (!Number.isFinite(limit) || limit < 0) return false;
+        // تسخين تدريجي (لا يشمل المنشورات)
+        if (key !== 'posts' && NS.rampFactor) limit = Math.max(1, Math.floor(limit * NS.rampFactor()));
         return (Number(c[key]) || 0) < limit;
     };
 
@@ -494,19 +566,15 @@
         return true;
     };
 
-    console.log(`📦 core.js محمّل - v${NS.version}`);
+    console.log(`📦 core محمّل - v${NS.version}`);
 })();
 
-
-/* ═══════════════════════════════════════════════════════════
-   src/vault.js — التشفير القوي وإدارة الجلسات الخاصة
-   ═══════════════════════════════════════════════════════════ */
+/* ═══════════════════ vault — التشفير وإدارة الجلسات ═══════════════════ */
 (function () {
     'use strict';
     const NS = window.__BSKY;
-    if (!NS) { console.error('❌ vault.js'); return; }
+    if (!NS) { console.error('❌ vault'); return; }
 
-    // ═══ Web Crypto setup ═══
     const DEVICE_KEY_STORAGE = 'bsky_device_key_v2';
     const SALT_STORAGE = 'bsky_vault_salt_v2';
     const PBKDF2_ITER = 250000;
@@ -551,9 +619,7 @@
             keyPromise = (async () => {
                 const deviceKey = getOrCreate(DEVICE_KEY_STORAGE, 32);
                 const salt = getOrCreate(SALT_STORAGE, 16);
-                const base = await crypto.subtle.importKey(
-                    'raw', deviceKey, 'PBKDF2', false, ['deriveKey']
-                );
+                const base = await crypto.subtle.importKey('raw', deviceKey, 'PBKDF2', false, ['deriveKey']);
                 return crypto.subtle.deriveKey(
                     { name: 'PBKDF2', salt, iterations: PBKDF2_ITER, hash: 'SHA-256' },
                     base,
@@ -582,32 +648,24 @@
         if (!plain) return '';
         const key = await getKey();
         const iv = crypto.getRandomValues(new Uint8Array(IV_LEN));
-        const ct = await crypto.subtle.encrypt(
-            { name: 'AES-GCM', iv },
-            key,
-            new TextEncoder().encode(String(plain))
-        );
+        const ct = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, new TextEncoder().encode(String(plain)));
         const combined = new Uint8Array(IV_LEN + ct.byteLength);
         combined.set(iv, 0);
         combined.set(new Uint8Array(ct), IV_LEN);
         return 'V2:' + u8ToB64(combined);
     }
 
-    // ✅ دالة فك التشفير خاصة — لا تُعرَّض على NS
+    // دالة فك التشفير خاصة — لا تُعرَّض على NS
     const _decrypt = async function (enc) {
         if (!enc) return '';
         if (enc.startsWith('ENC:')) return legacyXorDecrypt(enc);
-        if (!enc.startsWith('V2:')) return ''; // لا نقبل plaintext ككلمة مرور محفوظة
+        if (!enc.startsWith('V2:')) return '';
         try {
             const key = await getKey();
             const combined = b64ToU8(enc.slice(3));
             const iv = combined.slice(0, IV_LEN);
             const ct = combined.slice(IV_LEN);
-            const pt = await crypto.subtle.decrypt(
-                { name: 'AES-GCM', iv },
-                key,
-                ct
-            );
+            const pt = await crypto.subtle.decrypt({ name: 'AES-GCM', iv }, key, ct);
             return new TextDecoder().decode(pt);
         } catch (e) {
             console.error('فشل فك التشفير');
@@ -615,8 +673,45 @@
         }
     };
 
-    // ✅ API عام آمن
-    NS.encrypt = encrypt; // التشفير آمن للعرض
+    NS.encrypt = encrypt;
+
+    // أسرار التنبيهات (Telegram/Discord) — تُشفَّر وفك تشفيرها يبقى داخل هذه الوحدة
+    NS.hasSecret = name => !!(NS.state.secrets && NS.state.secrets[name]);
+    NS.setSecret = async function (name, plain) {
+        if (!NS.state.secrets || typeof NS.state.secrets !== 'object') NS.state.secrets = {};
+        NS.state.secrets[name] = plain ? await encrypt(String(plain)) : '';
+        NS.forceSaveSettings();
+    };
+    let notifyChain = Promise.resolve();
+    NS.notifyExternal = function (text, force) {
+        if (!force && !NS.state.notifyEnabled) return Promise.resolve(false);
+        const job = notifyChain.then(async () => {
+            let sent = false;
+            try {
+                const sec = NS.state.secrets || {};
+                const tg = await _decrypt(sec.tgToken), chat = await _decrypt(sec.tgChat);
+                if (tg && chat && /^[0-9]+:[A-Za-z0-9_-]+$/.test(tg)) {
+                    const r = await NS.http(`https://api.telegram.org/bot${tg}/sendMessage`, {
+                        method: 'POST', headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ chat_id: chat, text: String(text).slice(0, 3500) })
+                    });
+                    sent = sent || r.ok;
+                }
+                const dh = await _decrypt(sec.discord);
+                if (dh && /^https:\/\/(discord|discordapp)\.com\/api\/webhooks\//.test(dh)) {
+                    const r = await NS.http(dh, {
+                        method: 'POST', headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ content: String(text).slice(0, 1900) })
+                    });
+                    sent = sent || r.ok;
+                }
+            } catch (e) {}
+            await NS.sleep(1200);
+            return sent;
+        });
+        notifyChain = job.catch(() => {});
+        return job;
+    };
 
     NS.hasAppPassword = function () {
         return !!(NS.state.blueskyAppPassword && String(NS.state.blueskyAppPassword).length > 0);
@@ -625,18 +720,17 @@
     NS.setAppPassword = async function (plain) {
         plain = String(plain || '').trim();
         if (!plain) { NS.state.blueskyAppPassword = ''; NS.forceSaveSettings(); return; }
-        // لا نسمح بحفظ كلمة المرور كنص صريح في الوضع الافتراضي.
         NS.state.blueskyAppPassword = await encrypt(plain);
         NS.forceSaveSettings();
     };
 
-    // ═══ إدارة الجلسات (خاصة — ليست على NS) ═══
+    // ═══ الجلسات (خاصة) ═══
     const _accountSessions = Object.create(null);
 
     async function createSession(handle, pass) {
         if (!handle) throw new Error('اسم الحساب فارغ');
         if (!pass) throw new Error('كلمة المرور فارغة');
-        const res = await fetch('https://bsky.social/xrpc/com.atproto.server.createSession', {
+        const res = await NS.http('https://bsky.social/xrpc/com.atproto.server.createSession', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ identifier: handle, password: pass })
@@ -657,7 +751,7 @@
     async function refreshSessionFor(handle) {
         const cached = _accountSessions[handle];
         if (!cached || !cached.refreshJwt) throw new Error('لا توجد جلسة');
-        const res = await fetch('https://bsky.social/xrpc/com.atproto.server.refreshSession', {
+        const res = await NS.http('https://bsky.social/xrpc/com.atproto.server.refreshSession', {
             method: 'POST',
             headers: { 'Authorization': `Bearer ${cached.refreshJwt}` }
         });
@@ -670,6 +764,9 @@
         _accountSessions[handle] = session;
         return session;
     }
+
+    // ✅ كانت مفقودة وتُستدعى من actions عند 401
+    NS.refreshSessionFor = refreshSessionFor;
 
     NS.getCurrentSession = async function () {
         const enc = NS.state.blueskyAppPassword || '';
@@ -697,7 +794,6 @@
         return createSession(handle, pass);
     };
 
-    // لا نكشف دوال إنشاء/تجديد الجلسات منخفضة المستوى على الكائن العام.
     NS.clearSessions = function () {
         for (const k of Object.keys(_accountSessions)) delete _accountSessions[k];
     };
@@ -707,11 +803,10 @@
         if (file.size <= 0) throw new Error('الملف فارغ');
         if (file.size > 100 * 1024 * 1024) throw new Error('الملف أكبر من 100 MB');
         if (file.type && !/^(image\/|video\/)/i.test(file.type)) throw new Error('نوع الوسائط غير مدعوم');
-        const buf = await file.arrayBuffer();
-        const doUpload = async jwt => fetch('https://bsky.social/xrpc/com.atproto.repo.uploadBlob', {
+        const doUpload = async jwt => NS.http('https://bsky.social/xrpc/com.atproto.repo.uploadBlob', {
             method: 'POST',
             headers: { 'Authorization': `Bearer ${jwt}`, 'Content-Type': file.type || 'application/octet-stream' },
-            body: buf
+            body: file
         });
         let res = await doUpload(accessJwt);
         if (res.status === 401 && handleForRefresh) {
@@ -724,17 +819,15 @@
         return j.blob;
     };
 
-    console.log('📦 vault.js محمّل — AES-GCM 256 + PBKDF2');
+    console.log('📦 vault محمّل — AES-GCM 256 + PBKDF2');
 })();
 
 
-/* ═══════════════════════════════════════════════════════════
-   src/dom.js — أدوات DOM
-   ═══════════════════════════════════════════════════════════ */
+/* ═══════════════════ dom — أدوات DOM ═══════════════════ */
 (function () {
     'use strict';
     const NS = window.__BSKY;
-    if (!NS) { console.error('❌ dom.js'); return; }
+    if (!NS) { console.error('❌ dom'); return; }
 
     NS.isArabicText = function (text) {
         if (!text) return false;
@@ -885,7 +978,7 @@
         if (NS.cachedWeather && Date.now() - NS.state.lastWeatherCheck < 3600000) return NS.cachedWeather;
         try {
             const url = `https://api.open-meteo.com/v1/forecast?latitude=${NS.state.weatherLat}&longitude=${NS.state.weatherLon}&current=temperature_2m,weather_code`;
-            const res = await fetch(url);
+            const res = await NS.http(url);
             const data = await res.json();
             const temp = data.current && data.current.temperature_2m;
             const code = data.current && data.current.weather_code;
@@ -914,6 +1007,14 @@
         return l.getAttribute('href').replace('/profile/', '').split('/')[0];
     };
 
+    // ✅ هل الصفحة الحالية هي قائمة متابعين/متابَعين حسابي أنا؟
+    NS.isOwnProfilePage = function (kinds) {
+        const me = String(NS.state.myHandle || '').toLowerCase();
+        if (!me) return false;
+        const m = location.pathname.match(/^\/profile\/([^/]+)\/(followers|follows|following)\/?$/i);
+        return !!m && m[1].toLowerCase() === me && kinds.includes(m[2].toLowerCase());
+    };
+
     NS.isInsidePanel = function (el) {
         if (!el) return false;
         let cur = el;
@@ -924,22 +1025,27 @@
         return false;
     };
 
+    // ✅ ترتيب أحداث طبيعي (down → up → click) وبدون view
     NS.fire = function (btn) {
         if (!btn) return;
+        const r = btn.getBoundingClientRect();
+        const o = { bubbles: true, cancelable: true,
+            clientX: r.left + r.width / 2, clientY: r.top + r.height / 2,
+            button: 0, pointerId: 1, pointerType: 'mouse', isPrimary: true };
+        try { btn.dispatchEvent(new PointerEvent('pointerdown', Object.assign({ buttons: 1 }, o))); } catch (e) {}
+        try { btn.dispatchEvent(new MouseEvent('mousedown', Object.assign({ buttons: 1 }, o))); } catch (e) {}
+        try { btn.dispatchEvent(new PointerEvent('pointerup', o)); } catch (e) {}
+        try { btn.dispatchEvent(new MouseEvent('mouseup', o)); } catch (e) {}
         try { btn.click(); } catch (e) {}
-        try {
-            const r = btn.getBoundingClientRect();
-            const opts = { bubbles: true, cancelable: true, view: window,
-                clientX: r.left + r.width / 2, clientY: r.top + r.height / 2,
-                button: 0, buttons: 1, pointerId: 1 };
-            btn.dispatchEvent(new PointerEvent('pointerdown', opts));
-            btn.dispatchEvent(new MouseEvent('mousedown', opts));
-            btn.dispatchEvent(new PointerEvent('pointerup', opts));
-            btn.dispatchEvent(new MouseEvent('mouseup', opts));
-        } catch (e) {}
     };
 
     NS.findComposer = function () {
+        // ✅ محرر bsky (TipTap) أولاً
+        const tip = Array.from(document.querySelectorAll(
+            '[data-testid="composerTextInput"] [contenteditable="true"], [data-testid="composerTextInput"] .ProseMirror'
+        )).filter(el => !NS.isInsidePanel(el) && el.getBoundingClientRect().width > 0);
+        if (tip.length) return tip[tip.length - 1];
+
         const cands = Array.from(document.querySelectorAll(
             'textarea:not([readonly]):not([disabled]), div[contenteditable="true"], [role="textbox"]'
         )).filter(el => {
@@ -950,6 +1056,24 @@
         const tas = cands.filter(el => el.tagName === 'TEXTAREA');
         if (tas.length) return tas[tas.length - 1];
         return cands[cands.length - 1] || null;
+    };
+
+    NS.dismissComposer = async function (myGen) {
+        try {
+            for (let i = 0; i < 3; i++) {
+                if (!NS.findComposer()) return;
+                const ev = { key: 'Escape', code: 'Escape', keyCode: 27, which: 27, bubbles: true, cancelable: true };
+                (document.activeElement || document.body).dispatchEvent(new KeyboardEvent('keydown', ev));
+                document.dispatchEvent(new KeyboardEvent('keydown', ev));
+                await NS.sleepGen(600, myGen);
+                const discard = Array.from(document.querySelectorAll('button, [role="button"]')).find(b => {
+                    if (NS.isInsidePanel(b)) return false;
+                    const t = (b.innerText || '').trim().toLowerCase();
+                    return t === 'discard' || t === 'تجاهل' || t === 'تجاهل المسودة';
+                });
+                if (discard) { NS.fire(discard); await NS.sleepGen(500, myGen); }
+            }
+        } catch (e) {}
     };
 
     NS.waitForComposer = async function (myGen, timeoutMs) {
@@ -966,6 +1090,8 @@
     };
 
     NS.findComposerSend = function () {
+        const pub = document.querySelector('[data-testid="composerPublishBtn"]');
+        if (pub && !NS.isInsidePanel(pub)) return pub;
         const btns = Array.from(document.querySelectorAll('button, [role="button"]'))
             .filter(b => !NS.isInsidePanel(b) && b.getBoundingClientRect().width > 0);
         const enabled = btns.filter(b => !b.disabled);
@@ -1218,32 +1344,28 @@
         return null;
     };
 
-    console.log('📦 dom.js محمّل - v' + NS.version);
+    console.log('📦 dom محمّل - v' + NS.version);
 })();
 
-
-/* ═══════════════════════════════════════════════════════════
-   src/actions.js — الإجراءات التلقائية
-   ═══════════════════════════════════════════════════════════ */
+/* ═══════════════════ actions — الإجراءات التلقائية ═══════════════════ */
 (function () {
     'use strict';
     const NS = window.__BSKY;
-    if (!NS) { console.error('❌ actions.js'); return; }
+    if (!NS) { console.error('❌ actions'); return; }
 
-    // ✅ يبقى للتوافق مع الاستدعاءات الداخلية فقط
     NS.getSession = function () { return NS.getCurrentSession(); };
 
     NS.publishScheduledPost = async function (post) {
-        let session;
+        const box = { s: null };
         let targetLabel = 'الحساب الحالي';
         try {
             if (typeof post.accountIdx === 'number' && post.accountIdx >= 0) {
                 const p = NS.profiles[post.accountIdx];
                 if (!p) { NS.pushLog('post-fail', '❌ الحساب محذوف'); return false; }
                 targetLabel = p.name;
-                session = await NS.getProfileSession(post.accountIdx);
+                box.s = await NS.getProfileSession(post.accountIdx);
             } else {
-                session = await NS.getCurrentSession();
+                box.s = await NS.getCurrentSession();
             }
         } catch (e) {
             NS.pushLog('post-fail', `❌ [${targetLabel}] ${e.message}`);
@@ -1251,25 +1373,61 @@
             return false;
         }
 
+        // طلب موثّق مع تجديد الجلسة عند 401
+        const authed = async (url, opts) => {
+            opts = opts || {};
+            const mk = () => Object.assign({}, opts, { headers: Object.assign({}, opts.headers, { Authorization: 'Bearer ' + box.s.accessJwt }) });
+            let r = await NS.http(url, mk());
+            if (r.status === 401) {
+                try { box.s = await NS.refreshSessionFor(box.s.handle); } catch (e) { throw new Error('فشل تجديد الجلسة'); }
+                r = await NS.http(url, mk());
+            }
+            if (NS.safetyObserveHttp) NS.safetyObserveHttp(r.status);
+            return r;
+        };
+        const glen = t => (typeof Intl !== 'undefined' && Intl.Segmenter) ? [...new Intl.Segmenter().segment(t)].length : [...t].length;
+
+        const resolveQuote = async url => {
+            const m = String(url).match(/bsky\.app\/profile\/([^/\s]+)\/post\/([A-Za-z0-9]+)/);
+            if (!m) throw new Error('رابط الاقتباس غير صالح');
+            let did = decodeURIComponent(m[1]);
+            if (!did.startsWith('did:')) {
+                const r = await authed('https://bsky.social/xrpc/com.atproto.identity.resolveHandle?handle=' + encodeURIComponent(did));
+                if (!r.ok) throw new Error('تعذّر حلّ حساب الاقتباس');
+                did = (await r.json()).did;
+            }
+            const uri = `at://${did}/app.bsky.feed.post/${m[2]}`;
+            const r2 = await authed('https://bsky.social/xrpc/app.bsky.feed.getPosts?uris=' + encodeURIComponent(uri));
+            if (!r2.ok) throw new Error('تعذّر جلب المنشور المقتبس');
+            const pp = ((await r2.json()).posts || [])[0];
+            if (!pp) throw new Error('المنشور المقتبس غير موجود');
+            return { uri: pp.uri, cid: pp.cid };
+        };
+
+        let root = null;
         try {
-            let text = post.text || '';
+            // Thread: افصل المنشورات بسطر --- فقط
+            const parts = String(post.text || '').split(/\n[ \t]*---[ \t]*\n/).map(t => t.trim()).filter(Boolean);
+            if (!parts.length) parts.push('');
             if (NS.state.weatherPosts) {
                 const w = await NS.fetchWeather();
-                if (w) text += `\n\n🌤️ ${NS.state.weatherCity}: ${w.temp}°C ${w.desc}`;
+                if (w) parts[0] += `\n\n🌤️ ${NS.state.weatherCity}: ${w.temp}°C ${w.desc}`;
             }
             if (NS.state.worldEvents) {
                 const ev = NS.getWorldEvent();
-                if (ev) text = ev + '\n\n' + text;
+                if (ev) parts[0] = ev + '\n\n' + parts[0];
             }
-            text = NS.appendHashtags(text);
+            parts[0] = NS.appendHashtags(parts[0]);
+            parts.forEach((t, i) => { const l = glen(t); if (l > 300) throw new Error(`${parts.length > 1 ? 'الجزء ' + (i + 1) : 'النص'} أطول من 300 حرف (${l})`); });
 
-            let embed = null;
+            // وسائط
+            let mediaEmbed = null;
             const mediaFile = post.hasMedia && post.id ? NS.mediaBlobs.get(post.id) : null;
             if (mediaFile) {
                 try {
-                    const blob = await NS.uploadBlob(session.accessJwt, mediaFile, session.handle);
-                    if (post.mediaType === 'video') embed = { $type: 'app.bsky.embed.video', video: blob };
-                    else embed = { $type: 'app.bsky.embed.images', images: [{ image: blob, alt: post.mediaAlt || '' }] };
+                    const blob = await NS.uploadBlob(box.s.accessJwt, mediaFile, box.s.handle);
+                    if (post.mediaType === 'video') mediaEmbed = { $type: 'app.bsky.embed.video', video: blob };
+                    else mediaEmbed = { $type: 'app.bsky.embed.images', images: [{ image: blob, alt: post.mediaAlt || '' }] };
                 } catch (e) {
                     NS.pushLog('post-fail', '⚠️ فشل رفع المرفق: ' + e.message);
                 }
@@ -1277,52 +1435,72 @@
                 NS.pushLog('post-fail', '⚠️ المرفق غير متاح');
             }
 
-            const record = {
-                $type: 'app.bsky.feed.post',
-                text: text,
-                createdAt: new Date().toISOString(),
-                langs: [NS.state.languageFilter || 'ar']
-            };
-            if (embed) record.embed = embed;
-
-            const doPost = async jwt => fetch('https://bsky.social/xrpc/com.atproto.repo.createRecord', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${jwt}` },
-                body: JSON.stringify({ repo: session.did, collection: 'app.bsky.feed.post', record })
-            });
-
-            let postRes = await doPost(session.accessJwt);
-            if (postRes.status === 401) {
-                try {
-                    const s = await NS.refreshSessionFor(session.handle);
-                    postRes = await doPost(s.accessJwt);
-                } catch (e) { throw new Error('فشل تجديد الجلسة'); }
-            }
-            if (!postRes.ok) {
-                const errTxt = await postRes.text().catch(() => '');
-                throw new Error('فشل النشر: HTTP ' + postRes.status + ' ' + errTxt.slice(0, 100));
+            // اقتباس / بطاقة رابط
+            let embed = mediaEmbed;
+            if (post.quoteUrl) {
+                const ref = await resolveQuote(post.quoteUrl);
+                const rec = { $type: 'app.bsky.embed.record', record: ref };
+                embed = mediaEmbed ? { $type: 'app.bsky.embed.recordWithMedia', record: rec, media: mediaEmbed } : rec;
+            } else if (!embed && post.external && post.external.uri) {
+                embed = { $type: 'app.bsky.embed.external', external: {
+                    uri: post.external.uri, title: String(post.external.title || post.external.uri).slice(0, 300),
+                    description: String(post.external.description || '').slice(0, 1000) } };
             }
 
-            NS.bumpStat('posts');
-            NS.dailyIncrement('posts');
-            NS.pushLog('post', `✅ [${targetLabel}] "${text.slice(0, 40)}..."`);
-            NS.notify('تم النشر', `${targetLabel}: ${text.slice(0, 40)}`);
+            const lang = /^[a-z]{2,3}$/i.test(NS.state.languageFilter || '') ? NS.state.languageFilter.toLowerCase() : 'ar';
+            let parent = null;
+            for (let i = 0; i < parts.length; i++) {
+                const record = { $type: 'app.bsky.feed.post', text: parts[i], createdAt: new Date().toISOString(), langs: [lang] };
+                const facets = NS.buildFacets(parts[i]);
+                if (facets.length) record.facets = facets;
+                if (i === 0 && embed) record.embed = embed;
+                if (parent) record.reply = { root, parent };
+                const res = await authed('https://bsky.social/xrpc/com.atproto.repo.createRecord', {
+                    method: 'POST', headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ repo: box.s.did, collection: 'app.bsky.feed.post', record })
+                });
+                if (!res.ok) {
+                    const errTxt = await res.text().catch(() => '');
+                    throw new Error('فشل النشر: HTTP ' + res.status + ' ' + errTxt.slice(0, 100));
+                }
+                const j = await res.json();
+                const ref = { uri: j.uri, cid: j.cid };
+                if (!root) root = ref;
+                parent = ref;
+                NS.bumpStat('posts');
+                NS.dailyIncrement('posts');
+                if (i < parts.length - 1) await NS.sleep(NS.rand(800, 1600));
+            }
+
+            NS.pushLog('post', `✅ [${targetLabel}] "${parts[0].slice(0, 40)}..."${parts.length > 1 ? ` (Thread × ${parts.length})` : ''}`);
+            NS.notify('تم النشر', `${targetLabel}: ${parts[0].slice(0, 40)}`);
             if (post.id && NS.mediaBlobs.has(post.id)) NS.mediaBlobs.delete(post.id);
             return true;
         } catch (err) {
             NS.pushLog('post-fail', `❌ [${targetLabel}] ${err.message}`);
             NS.captureError(err, 'publishScheduledPost');
-            return false;
+            if (NS.notifyError) NS.notifyError('فشل النشر: ' + err.message);
+            // نُشر جزء من الـ Thread: لا نعيد المحاولة حتى لا يتكرر
+            return !!root;
         }
     };
 
+    // ✅ forceSaveSettings يستبدل المصفوفة بنسخ، لذا نحدّث المنشور الحالي بالمعرّف
+    NS._publishingIds = NS._publishingIds || new Set();
     NS.checkScheduledPosts = function () {
         const now = Date.now();
-        NS.state.scheduledPosts.forEach(p => {
-            if (p.posted || p.time > now) return;
+        NS.state.scheduledPosts.slice().forEach(p => {
+            if (p.posted || p.time > now || NS._publishingIds.has(p.id)) return;
+            NS._publishingIds.add(p.id);
             NS.publishScheduledPost(p).then(ok => {
-                if (ok) { p.posted = true; NS.forceSaveSettings(); }
-            });
+                NS._publishingIds.delete(p.id);
+                if (ok) {
+                    const cur = NS.state.scheduledPosts.find(x => x.id === p.id);
+                    if (cur) cur.posted = true;
+                    NS.forceSaveSettings();
+                    NS.renderScheduledPosts();
+                }
+            }).catch(() => { NS._publishingIds.delete(p.id); });
         });
     };
 
@@ -1336,12 +1514,78 @@
         const todayKey = `${NS.todayStr()}_calendar_${dayKey}`;
         if (NS.state.processedPosts.includes(todayKey)) return;
         if (hour !== 10) return;
+        if (NS._calendarBusy) return;
+        NS._calendarBusy = true;
         NS.publishScheduledPost({ text: content }).then(ok => {
+            NS._calendarBusy = false;
             if (ok) { NS.state.processedPosts.push(todayKey); NS.forceSaveSettings(); }
+        }).catch(() => { NS._calendarBusy = false; });
+    };
+
+    // ✅ نجاح المتابعة: الزر نفسه أو وجود unfollowBtn داخل الحاوية
+    const followDone = t => NS.isAlreadyFollowing(t.btn) || !!(t.post && t.post.querySelector('[data-testid="unfollowBtn"]'));
+    const likeDone = t => NS.isAlreadyLiked(t.btn) || !!(t.post && t.post.querySelector('[data-testid="unlikeBtn"]'));
+
+    // متابعة عبر API (بديل عندما لا يوجد زر Follow داخل إشعار "تابعك")
+    NS.apiFollow = async function (actor) {
+        let session = await NS.getCurrentSession();
+        const call = async (url, opts) => {
+            opts = opts || {};
+            opts.headers = Object.assign({}, opts.headers, { 'Authorization': 'Bearer ' + session.accessJwt });
+            let r = await NS.http(url, opts);
+            if (r.status === 401) {
+                session = await NS.refreshSessionFor(session.handle);
+                opts.headers.Authorization = 'Bearer ' + session.accessJwt;
+                r = await NS.http(url, opts);
+            }
+            return r;
+        };
+        const pr = await call('https://bsky.social/xrpc/app.bsky.actor.getProfile?actor=' + encodeURIComponent(actor));
+        if (!pr.ok) throw new Error('getProfile HTTP ' + pr.status);
+        const prof = await pr.json();
+        if (prof && prof.viewer && prof.viewer.following) return 'already';
+        const res = await call('https://bsky.social/xrpc/com.atproto.repo.createRecord', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ repo: session.did, collection: 'app.bsky.graph.follow',
+                record: { $type: 'app.bsky.graph.follow', subject: prof.did, createdAt: new Date().toISOString() } })
         });
+        if (!res.ok) throw new Error('follow HTTP ' + res.status);
+        return 'followed';
     };
 
     NS.doFollowBack = async function (myGen) {
+        if (!location.pathname.includes('/notifications')) return 0;
+        const n = await NS.doFollowBackDom(myGen);
+        if (n > 0 || !NS.hasAppPassword() || NS.state.dryRun) return n;
+        if (!NS.dailyCheck('followBacks')) return 0;
+        let count = 0;
+        const items = Array.from(document.querySelectorAll('[data-testid^="feedItem-by-"]'));
+        for (const it of items) {
+            if (myGen !== NS.loopGeneration || NS.state.paused) return count;
+            if (!NS.rateCheck() || !NS.dailyCheck('followBacks')) break;
+            if (NS.detectNotificationType((it.innerText || '').slice(0, 300)) !== 'follow') continue;
+            const h = NS.getHandleFromContainer(it);
+            if (!h || h === NS.state.myHandle || NS.containsBlacklisted(h)) continue;
+            if (NS.state.processedFollowBacks.includes(h)) continue;
+            NS.state.processedFollowBacks.push(h);
+            try {
+                NS.rateRecord();
+                const r = await NS.apiFollow(h);
+                if (r === 'followed') {
+                    NS.bumpStat('followBacks'); NS.dailyIncrement('followBacks'); count++;
+                    NS.pushLog('follow-back', `🔄 (API) ${h}`);
+                } else NS.pushLog('follow-back', `↩️ تتابعه مسبقاً: ${h}`);
+            } catch (e) {
+                NS.pushLog('follow-back-fail', `❌ ${h}: ${e.message}`);
+            }
+            if (!await NS.sleepGen(NS.rand(1500, 3000), myGen)) return count;
+        }
+        if (count) NS.saveSettings();
+        return count;
+    };
+
+    NS.doFollowBackDom = async function (myGen) {
         if (!location.pathname.includes('/notifications')) return 0;
         if (!NS.dailyCheck('followBacks')) { NS.pushLog('limit', '⛔ حد رد المتابعة'); return 0; }
         const targets = NS.collectAllFollowButtons();
@@ -1357,7 +1601,7 @@
             NS.rateRecord();
             NS.fire(t.btn);
             if (!await NS.sleepGen(NS.rand(2000, 3000), myGen)) return count;
-            if (NS.isAlreadyFollowing(t.btn)) {
+            if (followDone(t)) {
                 NS.state.processedFollowBacks.push(t.handle);
                 NS.bumpStat('followBacks');
                 NS.dailyIncrement('followBacks');
@@ -1391,7 +1635,7 @@
             NS.rateRecord();
             NS.fire(t.btn);
             if (!await NS.sleepGen(NS.rand(1500, 2500), myGen)) return count;
-            if (NS.isAlreadyLiked(t.btn)) {
+            if (likeDone(t)) {
                 NS.state.processedCommentLikes.push(t.key);
                 NS.bumpStat('commentLikes');
                 NS.dailyIncrement('commentLikes');
@@ -1422,7 +1666,7 @@
             NS.rateRecord();
             NS.fire(t.btn);
             if (!await NS.sleepGen(NS.rand(1500, 2500), myGen)) return count;
-            if (NS.isAlreadyLiked(t.btn)) {
+            if (likeDone(t)) {
                 NS.state.processedLikes.push(t.key);
                 NS.bumpStat('likes');
                 NS.dailyIncrement('likes');
@@ -1457,7 +1701,7 @@
             NS.rateRecord();
             NS.fire(t.btn);
             if (!await NS.sleepGen(NS.rand(2000, 3200), myGen)) return count;
-            if (NS.isAlreadyFollowing(t.btn)) {
+            if (followDone(t)) {
                 NS.state.processedFollows.push(t.handle);
                 NS.bumpStat('follows');
                 NS.dailyIncrement('follows');
@@ -1520,7 +1764,7 @@
     };
 
     NS.doCleanupNonFollowers = async function (myGen) {
-        if (!/\/profile\/[^/]+\/(follows|following)/.test(location.pathname)) return 0;
+        if (!NS.isOwnProfilePage(['follows', 'following'])) return 0;
         if (!NS.state.autoUnfollow) return 0;
         if (NS.state.knownFollowers.length === 0) { NS.pushLog('cleanup', '⚠️ زُر /followers أولاً'); return 0; }
         const followers = new Set(NS.state.knownFollowers);
@@ -1553,14 +1797,24 @@
             if (!await NS.sleepGen(NS.rand(500, 1000), myGen)) return n;
             NS.rateRecord();
             NS.fire(item.btn);
+
+            // ✅ إما نافذة تأكيد، أو إلغاء مباشر (الزر يتحول إلى Follow)
+            const flipped = () => !NS.isAlreadyFollowing(item.btn) ||
+                !!item.container.querySelector('[data-testid="followBtn"]');
             let confirm = null, waitMs = 0;
             while (waitMs < 5000 && !confirm) {
                 if (myGen !== NS.loopGeneration || NS.state.paused) return n;
                 await NS.sleep(200);
                 waitMs += 200;
+                if (flipped()) break;
                 confirm = await NS.waitForConfirmModal(100, myGen);
             }
-            if (confirm) {
+            if (!confirm && flipped()) {
+                NS.bumpStat('unfollows');
+                NS.state.unfollowedUsers.push(h);
+                NS.pushLog('cleanup-unfollow', `🧹 ${h}`);
+                n++;
+            } else if (confirm) {
                 await NS.sleepGen(NS.rand(300, 600), myGen);
                 NS.fire(confirm);
                 await NS.sleepGen(NS.rand(1500, 2500), myGen);
@@ -1621,6 +1875,7 @@
                 continue;
             }
 
+            if (NS.findComposer()) await NS.dismissComposer(myGen);
             replyBtn.scrollIntoView({ block: 'center', behavior: 'instant' });
             if (!await NS.sleepGen(NS.rand(800, 1500), myGen)) return count;
 
@@ -1695,51 +1950,84 @@
         else { history.back(); await NS.sleepGen(2000, myGen); }
     };
 
+    // ✅ v1.0.25 — إعادة كتابة الرد على الرسائل:
+    //  - إعادة جلب قائمة المحادثات في كل دورة (العناصر القديمة تُفصل من DOM بعد الرجوع)
+    //  - فحص "You:/أنت:" يعمل حتى لو سبقه اسم المحادثة
+    //  - مفتاح المحادثة = الرابط فقط + فترة تهدئة (لا يتأثر بتغيّر وقت "5m")
+    //  - إرسال بزر Send أو بمفتاح Enter كبديل، ونجاح الإرسال يُتحقق منه بتفريغ الحقل
+    const MSG_COOLDOWN_MS = 6 * 60 * 60 * 1000;
+    const dryMsgSeen = new Set();
+
+    const isMessagesList = () => /^\/messages\/?$/.test(location.pathname);
+
+    const convoLinks = () => Array.from(document.querySelectorAll('a[href^="/messages/"]')).filter(a => {
+        if (NS.isInsidePanel(a)) return false;
+        const href = a.getAttribute('href') || '';
+        if (!/^\/messages\/[^/?#]+/.test(href)) return false;
+        if (/^\/messages\/(inbox|settings|requests)/.test(href)) return false;
+        return true;
+    });
+
+    const convoName = a => {
+        const label = (a.getAttribute('aria-label') || '').trim();
+        if (label) return label;
+        const first = (a.innerText || '').split('\n').map(x => x.trim()).filter(Boolean)[0];
+        return first || 'محادثة';
+    };
+
     NS.doReplyToMessages = async function (myGen) {
         if (!location.pathname.includes('/messages')) return 0;
-        if (location.pathname.includes('/messages/') && location.pathname !== '/messages' && location.pathname !== '/messages/') {
+        if (!isMessagesList()) {
             await NS.goBackToMessagesList(myGen);
             return 0;
         }
         if (!NS.dailyCheck('messages')) return 0;
 
-        const convos = Array.from(document.querySelectorAll('a[href^="/messages/"]'))
-            .filter(a => {
-                const href = a.getAttribute('href') || '';
-                if (href === '/messages' || href === '/messages/' || href === '/messages/inbox') return false;
-                if (!/^\/messages\/[^/]+/.test(href)) return false;
-                const name = a.getAttribute('aria-label') || '';
-                if (!name) return false;
-                return true;
-            });
+        if (!NS.state.messageCooldown || typeof NS.state.messageCooldown !== 'object') NS.state.messageCooldown = {};
+        const cd = NS.state.messageCooldown;
+        const now0 = Date.now();
+        Object.keys(cd).forEach(k => { if (now0 - cd[k] > MSG_COOLDOWN_MS * 2) delete cd[k]; });
 
-        if (!convos.length) { NS.pushLog('message-info', 'ℹ️ لا توجد محادثات'); return 0; }
+        if (!convoLinks().length) { NS.pushLog('message-info', 'ℹ️ لا توجد محادثات (قد تكون الصفحة لم تكتمل)'); return 0; }
 
         let count = 0;
-        for (const c of convos) {
+        const tried = new Set();
+
+        for (let guard = 0; guard < 10; guard++) {
             if (myGen !== NS.loopGeneration || NS.state.paused) return count;
             if (!NS.rateCheck()) break;
+            if (!NS.dailyCheck('messages')) break;
+
+            if (!isMessagesList()) {
+                await NS.goBackToMessagesList(myGen);
+                if (!await NS.sleepGen(1200, myGen)) return count;
+                if (!isMessagesList()) break;
+            }
+
+            // إعادة الجلب في كل دورة
+            const c = convoLinks().find(a => {
+                const href = a.getAttribute('href') || '';
+                if (tried.has(href)) return false;
+                const preview = (a.innerText || '').slice(0, 300);
+                const name = convoName(a);
+                if (name.toLowerCase().includes('deleted account')) { tried.add(href); return false; }
+                // آخر رسالة منّي → لا نرد على أنفسنا
+                if (/(^|\n)\s*(You|أنت)\s*[:：]/i.test(preview)) { tried.add(href); return false; }
+                if (NS.containsBlacklisted(preview)) { tried.add(href); return false; }
+                if (NS.state.onlyArabic && !NS.isArabicText(preview)) { tried.add(href); return false; }
+                if (NS.state.dryRun) return !dryMsgSeen.has(href);
+                return !(cd[href] && Date.now() - cd[href] < MSG_COOLDOWN_MS);
+            });
+            if (!c) break;
 
             const href = c.getAttribute('href') || '';
-            const name = c.getAttribute('aria-label') || '';
+            const name = convoName(c);
             const previewText = (c.innerText || '').slice(0, 300);
-            const key = `${href}|${previewText.slice(0, 60)}`;
-
-            if (NS.state.processedMessages.includes(key)) continue;
-            if (name.toLowerCase().includes('deleted account')) {
-                NS.state.processedMessages.push(key);
-                continue;
-            }
-            if (/^You:/.test(previewText.trim()) || previewText.indexOf('You:') === 0) {
-                NS.state.processedMessages.push(key);
-                continue;
-            }
-            if (NS.containsBlacklisted(previewText)) { NS.state.processedMessages.push(key); continue; }
-            if (NS.state.onlyArabic && !NS.isArabicText(previewText)) { NS.state.processedMessages.push(key); continue; }
+            tried.add(href);
 
             if (NS.state.dryRun) {
+                dryMsgSeen.add(href);
                 NS.pushLog('dry', `رد رسالة: ${name}`);
-                NS.state.processedMessages.push(key);
                 continue;
             }
 
@@ -1750,7 +2038,7 @@
             const editor = await NS.waitForComposer(myGen, 8000);
             if (!editor) {
                 NS.pushLog('message-fail', `❌ محرر لم يظهر — ${name}`);
-                NS.state.processedMessages.push(key);
+                cd[href] = Date.now();
                 await NS.goBackToMessagesList(myGen);
                 continue;
             }
@@ -1764,44 +2052,55 @@
             NS.setInputValue(editor, selected);
             if (!await NS.sleepGen(NS.rand(1200, 2000), myGen)) return count;
 
-            const written = (editor.value || editor.innerText || '').trim();
-            if (!written) {
+            const readEditor = () => (editor.value != null && editor.tagName === 'TEXTAREA'
+                ? editor.value : (editor.innerText || editor.textContent || '')).trim();
+            if (!readEditor()) {
                 NS.pushLog('message-fail', `❌ النص لم يُكتب — ${name}`);
-                NS.state.processedMessages.push(key);
+                cd[href] = Date.now();
                 await NS.goBackToMessagesList(myGen);
                 continue;
             }
 
             const send = Array.from(document.querySelectorAll('button, [role="button"]')).find(b => {
-                if (NS.isInsidePanel(b)) return false;
-                const l = (b.getAttribute('aria-label') || '').toLowerCase();
+                if (NS.isInsidePanel(b) || b.disabled) return false;
+                if (b.getAttribute('aria-disabled') === 'true') return false;
+                const l = (b.getAttribute('aria-label') || '').toLowerCase().trim();
                 const t = (b.innerText || '').trim().toLowerCase();
                 const tid = (b.getAttribute('data-testid') || '').toLowerCase();
-                return (l === 'send' || l.includes('send message') || l === 'إرسال' ||
-                        t === 'send' || t === 'إرسال' || tid.includes('send')) && !b.disabled;
-            }) || NS.findComposerSend();
-
-            if (!send) {
-                NS.pushLog('message-fail', `❌ زر الإرسال — ${name}`);
-                NS.state.processedMessages.push(key);
-                await NS.goBackToMessagesList(myGen);
-                continue;
-            }
+                return l === 'send' || l.includes('send message') || l === 'إرسال' || l.includes('إرسال رسالة') ||
+                       t === 'send' || t === 'إرسال' || tid.includes('send');
+            });
 
             NS.rateRecord();
-            NS.fire(send);
-            await NS.sleepGen(NS.rand(1500, 2500), myGen);
+            if (send) {
+                NS.fire(send);
+            } else {
+                // بديل: Enter يرسل الرسالة في محادثات bsky
+                editor.focus();
+                const ev = { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true };
+                try { editor.dispatchEvent(new KeyboardEvent('keydown', ev)); } catch (e) {}
+                try { editor.dispatchEvent(new KeyboardEvent('keypress', ev)); } catch (e) {}
+                try { editor.dispatchEvent(new KeyboardEvent('keyup', ev)); } catch (e) {}
+            }
+            await NS.sleepGen(NS.rand(1800, 2800), myGen);
 
-            NS.bumpStat('messageReplies');
-            NS.dailyIncrement('messages');
-            count++;
-            NS.state.processedMessages.push(key);
-            NS.pushLog('message-reply', `✅ رد على ${name}`);
-            NS.notify('رد رسالة', name);
+            // نجاح الإرسال = الحقل فُرّغ (أو اختفى)
+            const stillThere = document.contains(editor) && readEditor() === selected.trim();
+            cd[href] = Date.now();
+            if (stillThere) {
+                NS.pushLog('message-fail', `❌ لم يُرسَل — ${name}${send ? '' : ' (لا يوجد زر إرسال)'}`);
+            } else {
+                NS.bumpStat('messageReplies');
+                NS.dailyIncrement('messages');
+                count++;
+                NS.pushLog('message-reply', `✅ رد على ${name}`);
+                NS.notify('رد رسالة', name);
+            }
+            NS.forceSaveSettings();
 
             await NS.goBackToMessagesList(myGen);
+            if (!await NS.sleepGen(NS.rand(1200, 2000), myGen)) return count;
         }
-        if (count) NS.saveSettings();
         return count;
     };
 
@@ -1855,6 +2154,7 @@
         for (let attempt = 1; attempt <= 2; attempt++) {
             if (myGen !== NS.loopGeneration || NS.state.paused) return 0;
             try {
+                if (NS.findComposer()) await NS.dismissComposer(myGen);
                 btn.scrollIntoView({ block: 'center', behavior: 'instant' });
                 if (!await NS.sleepGen(NS.rand(500, 900), myGen)) return 0;
                 NS.rateRecord();
@@ -1949,7 +2249,7 @@
         NS.fire(target.btn);
         if (!await NS.sleepGen(2500, myGen)) return 0;
 
-        if (NS.isAlreadyFollowing(target.btn)) {
+        if (followDone(target)) {
             NS.bumpStat('engagerFollows');
             NS.dailyIncrement('engagerFollows');
             NS.pushLog('engager', `✅ ${handle}`);
@@ -1981,7 +2281,7 @@
 
     NS.trackCurrentFollowers = function () {
         if (!NS.state.trackUnfollowers) return;
-        if (!location.pathname.includes('/followers')) return;
+        if (!NS.isOwnProfilePage(['followers'])) return;
         const handles = new Set();
         document.querySelectorAll('a[href^="/profile/"]').forEach(a => {
             if (NS.isInsidePanel(a)) return;
@@ -1997,7 +2297,7 @@
         }
         const prev = new Set(NS.state.knownFollowers);
         const lost = Array.from(prev).filter(h => !handles.has(h));
-        if (lost.length > 0 && prev.size > 0) {
+        if (lost.length > 0 && prev.size > 0 && handles.size >= prev.size * 0.9) {
             lost.slice(0, 5).forEach(h => NS.pushLog('unfollower', `👋 ألغى: ${h}`));
         }
         const merged = new Set([...NS.state.knownFollowers, ...handles]);
@@ -2005,17 +2305,14 @@
         NS.forceSaveSettings();
     };
 
-    console.log('📦 actions.js محمّل - v' + NS.version);
+    console.log('📦 actions محمّل - v' + NS.version);
 })();
 
-
-/* ═══════════════════════════════════════════════════════════
-   src/ui.js
-   ═══════════════════════════════════════════════════════════ */
+/* ═══════════════════ ui ═══════════════════ */
 (function () {
     'use strict';
     const NS = window.__BSKY;
-    if (!NS) { console.error('❌ ui.js'); return; }
+    if (!NS) { console.error('❌ ui'); return; }
 
     NS.autoDetectMyHandle = function () {
         if (NS.state.myHandle) return;
@@ -2153,9 +2450,17 @@
                     if (!await NS.sleepGen(60000, myGen)) break;
                     continue;
                 }
+                if (Date.now() < (Number(NS.state.safetyPauseUntil) || 0)) {
+                    NS.setFooter('⛔ إيقاف مؤقت حتى ' + new Date(NS.state.safetyPauseUntil).toLocaleTimeString('ar-EG'));
+                    if (!await NS.sleepGen(15000, myGen)) break;
+                    continue;
+                }
                 {
                     NS.checkScheduledPosts();
                     NS.checkContentCalendar();
+                    NS.checkRecurringPosts();
+                    actionCount += await NS.apiTick(myGen);
+                    if (myGen !== NS.loopGeneration || NS.state.paused) break;
 
                     const onN = location.pathname.includes('/notifications');
                     const onM = location.pathname.includes('/messages');
@@ -2178,13 +2483,13 @@
                         actionCount += await NS.doLikeCommenters(myGen);
                     if (myGen !== NS.loopGeneration || NS.state.paused) break;
 
-                    if (NS.state.autoLike) actionCount += await NS.doAutoLike(myGen);
+                    if (NS.state.autoLike && !NS.apiModeOn()) actionCount += await NS.doAutoLike(myGen);
                     if (myGen !== NS.loopGeneration || NS.state.paused) break;
 
-                    if (NS.state.autoRepost) actionCount += await NS.doAutoRepost(myGen);
+                    if (NS.state.autoRepost && !NS.apiModeOn()) actionCount += await NS.doAutoRepost(myGen);
                     if (myGen !== NS.loopGeneration || NS.state.paused) break;
 
-                    if (NS.state.autoFollow) actionCount += await NS.doAutoFollow(myGen);
+                    if (NS.state.autoFollow && !NS.apiModeOn()) actionCount += await NS.doAutoFollow(myGen);
                     if (myGen !== NS.loopGeneration || NS.state.paused) break;
 
                     if (NS.state.autoUnfollow) actionCount += await NS.doCleanupNonFollowers(myGen);
@@ -2258,9 +2563,19 @@
         alert('✅ تم النسخ');
     };
 
+    // تصدير بدون كلمات المرور المشفّرة (المفتاح مرتبط بهذا الجهاز ولا يفيد في غيره)
     NS.exportSettings = function () {
+        const state = Object.assign({}, NS.state);
+        state.blueskyAppPassword = '';
+        state.secrets = {};
+        const profiles = NS.profiles.map(p => {
+            const c = Object.assign({}, p);
+            c.appPassword = '';
+            if (c.settings) c.settings = Object.assign({}, c.settings, { blueskyAppPassword: '' });
+            return c;
+        });
         const data = { version: NS.version, exported: new Date().toISOString(),
-            state: Object.assign({}, NS.state), stats: NS.stats, profiles: NS.profiles };
+            state, stats: NS.stats, profiles };
         const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
         const a = document.createElement('a');
         a.href = URL.createObjectURL(blob);
@@ -2273,11 +2588,22 @@
         r.onload = e => {
             try {
                 const d = JSON.parse(e.target.result);
-                // ✅ استخدام safeAssign
-                if (d.state) NS.safeAssign(NS.state, d.state);
+                if (d.state) {
+                    const keepPass = NS.state.blueskyAppPassword;
+                    NS.safeAssign(NS.state, d.state);
+                    if (!d.state.blueskyAppPassword) NS.state.blueskyAppPassword = keepPass;
+                }
                 if (d.stats) { NS.safeAssign(NS.stats, d.stats); NS.saveStats(); }
                 if (d.profiles && Array.isArray(d.profiles)) {
-                    NS.profiles = d.profiles.filter(p => p && typeof p === 'object');
+                    // نحتفظ بكلمات مرور الحسابات الحالية إن كانت الملفات المستوردة بلا كلمة مرور
+                    const old = NS.profiles;
+                    NS.profiles = d.profiles.filter(p => p && typeof p === 'object').map(p => {
+                        if (!p.appPassword) {
+                            const m = old.find(o => o.handle && o.handle === p.handle);
+                            if (m) p.appPassword = m.appPassword;
+                        }
+                        return p;
+                    });
                     NS.saveProfiles();
                 }
                 NS.forceSaveSettings();
@@ -2303,7 +2629,6 @@
         alert(`✅ حُفظ: ${name}\n📛 ${NS.state.myHandle}\n🔑 ${NS.hasAppPassword() ? 'محفوظة' : '⚠️ فارغة'}`);
     };
 
-    // ✅ أصبحت async لتشفير كلمة المرور بشكل غير متزامن
     NS.addNewProfile = async function (handle, appPassword, displayName) {
         handle = String(handle || '').trim();
         appPassword = String(appPassword || '').trim();
@@ -2316,15 +2641,14 @@
         });
         if (exists) { alert(`⚠️ الحساب موجود: ${handle}`); return false; }
 
-        const encPass = NS.state.encryptPasswords !== false
-            ? await NS.encrypt(appPassword)
-            : appPassword;
+        // كلمة المرور تُشفَّر دائماً (لا نخزّنها كنص صريح)
+        const encPass = await NS.encrypt(appPassword);
         NS.profiles.push({
             name: displayName,
             handle: handle,
             appPassword: encPass,
             did: null,
-            settings: NS.safeAssign({}, NS.defaultState, {
+            settings: NS.safeAssign({}, JSON.parse(JSON.stringify(NS.defaultState)), {
                 myHandle: handle,
                 blueskyAppPassword: encPass
             })
@@ -2338,35 +2662,35 @@
 
     NS.switchProfile = function (idx) {
         if (!NS.profiles[idx]) return;
-        const current = NS.profiles[NS.activeProfileIdx];
+        const curIdx = NS.profiles.findIndex(x =>
+            !!NS.state.myHandle && String(x.handle || (x.settings && x.settings.myHandle) || '').toLowerCase() === String(NS.state.myHandle).toLowerCase());
+        const current = curIdx >= 0 ? NS.profiles[curIdx] : null;
         if (current) {
             current.settings = JSON.parse(JSON.stringify(NS.state));
             current.handle = NS.state.myHandle;
             current.appPassword = NS.state.blueskyAppPassword;
         }
         const p = NS.profiles[idx];
-        // ✅ safeAssign
-        NS.state = NS.safeAssign({}, NS.defaultState, p.settings || {});
+        NS.state = NS.safeAssign({}, JSON.parse(JSON.stringify(NS.defaultState)), p.settings || {});
         if (p.handle) NS.state.myHandle = p.handle;
         if (p.appPassword) NS.state.blueskyAppPassword = p.appPassword;
-        // ✅ مسح جلسات الحساب القديم
         NS.clearSessions();
-        // لا نكشف حالة البوت على window لتقليل سطح الهجوم.
         ['unfollowedUsers','processedLikes','processedFollows','processedFollowBacks',
          'processedCommentLikes','processedNotifReplies','processedMessages','processedReposts',
-         'processedPosts','activityLog','scheduledPosts','knownFollowers','engagerQueue']
+         'processedPosts','activityLog','scheduledPosts','knownFollowers','engagerQueue','bestReposted','modDone','recurring','rssSeen','growth']
             .forEach(k => { if (!Array.isArray(NS.state[k])) NS.state[k] = []; });
         NS.activeProfileIdx = idx;
         NS.forceSaveSettings();
         NS.saveProfiles();
-        NS.notify('تم التبديل', p.name);
+        NS.notify('تم التبديل', p.name + ' — بدّل الحساب في موقع bsky نفسه أيضاً');
         setTimeout(() => location.reload(), 800);
     };
 
     NS.deleteProfile = function (idx) {
         if (!confirm('حذف الحساب؟')) return;
         NS.profiles.splice(idx, 1);
-        if (NS.activeProfileIdx >= NS.profiles.length) NS.activeProfileIdx = 0;
+        if (NS.activeProfileIdx === idx) NS.activeProfileIdx = -1;
+        else if (NS.activeProfileIdx > idx) NS.activeProfileIdx--;
         NS.saveProfiles();
         NS.renderProfiles();
     };
@@ -2422,6 +2746,8 @@
         panel.style.display = s.collapsed ? 'none' : 'flex';
         panel.innerHTML = NS.buildDashboardHTML();
         document.body.appendChild(panel);
+        // لا نترك اختصارات bsky (j/k/n/…) تلتقط ما نكتبه داخل اللوحة
+        ['keydown', 'keyup', 'keypress'].forEach(ev => panel.addEventListener(ev, e => e.stopPropagation()));
 
         NS.injectCSS();
         NS.bindDashboardEvents(panel, mini);
@@ -2432,7 +2758,6 @@
 
     NS.buildDashboardHTML = function () {
         const s = NS.state, esc = NS.esc;
-        // ✅ لا نضع كلمة المرور أبداً في قيمة الحقل
         const passPlaceholder = NS.hasAppPassword()
             ? '✅ محفوظة — أدخل جديدة للتغيير'
             : 'xxxx-xxxx-xxxx-xxxx';
@@ -2493,7 +2818,7 @@
                 <label><input type="checkbox" id="b11-nav" ${s.navEnabled?'checked':''}> 🧭 تنقّل آلي</label>
                 <label><input type="checkbox" id="b11-unfollow" ${s.autoUnfollow?'checked':''}> 🧹 إلغاء متابعة</label>
                 <label><input type="checkbox" id="b11-reply" ${s.autoReply?'checked':''}> رد تلقائي عام</label>
-                <label><input type="checkbox" id="b11-dry" ${s.dryRun?'checked':''}> 🧪 وضع التجربة</label>
+                <label style="background:#3b2a05;padding:4px 6px;border-radius:5px;border:1px solid #f59e0b;"><input type="checkbox" id="b11-dry" ${s.dryRun?'checked':''}> 🧪 وضع التجربة (لا ينفّذ فعلياً — ألغِه ليعمل البوت)</label>
             </div>
             <div class="b11-section">
                 <div class="b11-section-title">💬 قوالب الردود</div>
@@ -2836,19 +3161,17 @@
             const el = document.getElementById(id);
             if (!el) return;
             el.oninput = e => {
-                const v = parseInt(e.target.value, 10);
+                const v = parseFloat(e.target.value);
                 if (!isNaN(v) && v >= min && v <= max) { NS.state[key] = v; NS.saveSettings(); }
             };
             el.onblur = () => NS.forceSaveSettings();
         };
 
-        ['b11-like','autoLike',true,'b11-follow','autoFollow',true,'b11-unfollow','autoUnfollow',true,
-         'b11-reply','autoReply',true,'b11-scroll-on','autoScroll',true,'b11-dry','dryRun',true,
-         'b11-nav','navEnabled',true,'b11-fback','autoFollowBack',true,'b11-clike','autoLikeCommenters',true,
-         'b11-notif-reply','autoReplyNotifications',true,'b11-msg-reply','autoReplyMessages',true,
-         'b11-repost','autoRepost',true].forEach((v, i, arr) => {
-            if (i % 3 === 0) bind(arr[i], arr[i+1], arr[i+2]);
-        });
+        [['b11-like','autoLike'],['b11-follow','autoFollow'],['b11-unfollow','autoUnfollow'],
+         ['b11-reply','autoReply'],['b11-scroll-on','autoScroll'],['b11-dry','dryRun'],
+         ['b11-nav','navEnabled'],['b11-fback','autoFollowBack'],['b11-clike','autoLikeCommenters'],
+         ['b11-notif-reply','autoReplyNotifications'],['b11-msg-reply','autoReplyMessages'],
+         ['b11-repost','autoRepost']].forEach(([id, key]) => bind(id, key, true));
 
         bind('b11-myhandle','myHandle');
         bind('b11-reply-txt','replyTextOnly');
@@ -2879,7 +3202,7 @@
         bind('b11-ml','mlPreferences',true);
         bind('b11-track-unf','trackUnfollowers',true);
 
-        // ✅ حقل كلمة المرور — لا نستعيد القيمة، نحفظ الجديدة فقط
+        // حقل كلمة المرور — لا نستعيد القيمة، نحفظ الجديدة فقط
         const passEl = document.getElementById('b11-app-pass');
         if (passEl) {
             const savePass = async () => {
@@ -2887,6 +3210,7 @@
                 if (!v) return;
                 try {
                     await NS.setAppPassword(v);
+                    NS.clearSessions();
                     passEl.value = '';
                     passEl.placeholder = '✅ محفوظة — أدخل جديدة للتغيير';
                     NS.notify('✅', 'كلمة المرور محفوظة');
@@ -3036,7 +3360,10 @@
             NS.saveSettings();
         };
 
+        // ✅ Shift+B لا يعمل أثناء الكتابة في حقول الإدخال
         document.addEventListener('keydown', e => {
+            const t = e.target;
+            if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable)) return;
             if (e.shiftKey && e.key.toLowerCase() === 'b') {
                 const vis = panel.style.display !== 'none';
                 panel.style.display = vis ? 'none' : 'flex';
@@ -3070,7 +3397,7 @@
             e.preventDefault();
             rx = e.clientX; ry = e.clientY;
             rw = panel.offsetWidth; rh = panel.offsetHeight;
-            document.onmouseup = () => { document.onmouseup = null; document.onmousemove = null; };
+            document.onmouseup = () => { document.onmouseup = null; document.onmousemove = null; NS.forceSaveSettings(); };
             document.onmousemove = ev => {
                 const w = Math.max(320, Math.min(900, rw + (rx - ev.clientX)));
                 const h = Math.max(300, Math.min(900, rh + (ev.clientY - ry)));
@@ -3079,7 +3406,6 @@
                 NS.state.panelSize = { w, h };
             };
         };
-        resizer.onmouseup = () => NS.forceSaveSettings();
 
         document.getElementById('b11-export-csv').onclick = () => {
             const rows = [['date','likes','follows','unfollows','replies','followBacks',
@@ -3229,7 +3555,7 @@
                         <div style="color:#60a5fa;margin-top:3px;">${accLabel}</div>
                         <div style="color:#94a3b8;font-size:9px;">⏰ ${d.toLocaleString('ar-EG')}</div>
                     </div>
-                    <button data-del-post="${p.id}" title="🗑️ حذف" style="background:linear-gradient(135deg,#ef4444,#dc2626);border:none;color:#fff;padding:5px 8px;border-radius:4px;cursor:pointer;font-size:12px;font-weight:bold;">🗑️</button>
+                    <button data-del-post="${NS.esc(p.id)}" title="🗑️ حذف" style="background:linear-gradient(135deg,#ef4444,#dc2626);border:none;color:#fff;padding:5px 8px;border-radius:4px;cursor:pointer;font-size:12px;font-weight:bold;">🗑️</button>
                 </div>
             </div>`;
         }).join('');
@@ -3348,13 +3674,1116 @@
         el.innerText = best.count > 0 ? `⏰ أفضل ساعة: ${best.hour}:00 (${best.count} فعل)` : 'لا توجد بيانات';
     };
 
-    console.log('📦 ui.js محمّل - v' + NS.version);
+    console.log('📦 ui محمّل - v' + NS.version);
+})();
+
+/* ═══════════════════ extras — API / حماية / محتوى / تحليل / تنبيهات (v1.0.25) ═══════════════════ */
+(function () {
+    'use strict';
+    const NS = window.__BSKY;
+    if (!NS) return;
+
+    NS.apiLast = { unf: Date.now(), best: Date.now() };
+
+    /* ───────── الحماية التلقائية ───────── */
+    const recent = [];
+    const OK_TYPES = new Set(['like','follow','follow-back','reply','repost','notif-reply','message-reply',
+        'comment-like','cleanup-unfollow','engager','api-like','api-follow','api-repost','api-unfollow']);
+    const BAD_TYPES = new Set(['like-fail','follow-fail','follow-back-fail','reply-fail','comment-like-fail',
+        'message-fail','engager-fail','cleanup-fail','api-act-fail']);
+    let consec403 = 0;
+
+    NS.safetyObserve = function (type) {
+        if (!NS.state.autoSafety) return;
+        if (OK_TYPES.has(type)) recent.push(true);
+        else if (BAD_TYPES.has(type)) recent.push(false);
+        else return;
+        if (recent.length > 12) recent.shift();
+        if (recent.length >= 8) {
+            const fails = recent.filter(x => !x).length;
+            if (fails / recent.length >= 0.6) NS.safetyTrip('نسبة فشل عالية في الأفعال', 30);
+        }
+    };
+
+    NS.safetyObserveHttp = function (status) {
+        if (!NS.state.autoSafety) return;
+        if (status === 429) NS.safetyTrip('HTTP 429 — تجاوز حد المعدل', 60);
+        else if (status === 403) { if (++consec403 >= 3) NS.safetyTrip('HTTP 403 متكرر', 120); }
+        else if (status >= 200 && status < 300) consec403 = 0;
+    };
+
+    NS.safetyTrip = function (reason, minutes) {
+        const until = Date.now() + minutes * 60000;
+        if ((Number(NS.state.safetyPauseUntil) || 0) > Date.now()) return; // موقوف بالفعل
+        NS.state.safetyPauseUntil = until;
+        NS.state.safetyReason = reason;
+        recent.length = 0; consec403 = 0;
+        NS.forceSaveSettings();
+        NS.pushLog('safety', `⛔ إيقاف مؤقت ${minutes} د — ${reason}`);
+        NS.notify('⛔ إيقاف مؤقت', reason);
+        if (NS.state.notifyErrors && NS.notifyExternal) NS.notifyExternal(`⛔ بوت بلو سكاي: إيقاف مؤقت ${minutes} دقيقة\n${reason}`);
+        NS.renderSafety();
+    };
+
+    NS.clearSafetyPause = function () {
+        NS.state.safetyPauseUntil = 0; NS.state.safetyReason = '';
+        recent.length = 0; consec403 = 0;
+        NS.forceSaveSettings(); NS.renderSafety();
+    };
+
+    // تسخين تدريجي للحدود اليومية
+    NS.rampFactor = function () {
+        if (!NS.state.rampUp) return 1;
+        const st = Number(NS.state.botStartedAt) || 0;
+        if (!st) return 0.3;
+        const d = (Date.now() - st) / 86400000;
+        return d < 3 ? 0.3 : d < 7 ? 0.6 : 1;
+    };
+
+    let lastErrNotify = 0;
+    NS.notifyError = function (msg) {
+        if (!NS.state.notifyErrors || !NS.notifyExternal) return;
+        if (Date.now() - lastErrNotify < 10 * 60000) return;
+        lastErrNotify = Date.now();
+        NS.notifyExternal('🐛 خطأ في بوت بلو سكاي:\n' + String(msg).slice(0, 300));
+    };
+
+    /* ───────── XRPC ───────── */
+    NS.apiModeOn = () => !!(NS.state.apiMode && NS.hasAppPassword());
+
+    NS.xrpc = async function (nsid, opts) {
+        opts = opts || {};
+        let session = await NS.getCurrentSession();
+        const method = opts.method || (opts.body ? 'POST' : 'GET');
+        let url = 'https://bsky.social/xrpc/' + nsid;
+        if (opts.params) {
+            const q = new URLSearchParams();
+            Object.entries(opts.params).forEach(([k, v]) => {
+                if (v == null || v === '') return;
+                if (Array.isArray(v)) v.forEach(x => q.append(k, x)); else q.append(k, v);
+            });
+            const qs = q.toString();
+            if (qs) url += '?' + qs;
+        }
+        const send = () => NS.http(url, {
+            method,
+            headers: Object.assign({ 'Authorization': 'Bearer ' + session.accessJwt },
+                opts.body ? { 'Content-Type': 'application/json' } : {}),
+            body: opts.body ? JSON.stringify(opts.body) : undefined
+        });
+        let r = await send();
+        let txt = await r.text().catch(() => '');
+        if (r.status === 401 || (r.status === 400 && /ExpiredToken/i.test(txt))) {
+            try { session = await NS.refreshSessionFor(session.handle); }
+            catch (e) { NS.clearSessions(); session = await NS.getCurrentSession(); }
+            r = await send();
+            txt = await r.text().catch(() => '');
+        }
+        NS.safetyObserveHttp(r.status);
+        if (!r.ok) {
+            const err = new Error(`${nsid}: HTTP ${r.status} ${txt.slice(0, 120)}`);
+            err.status = r.status;
+            throw err;
+        }
+        return txt ? JSON.parse(txt) : {};
+    };
+
+    NS.apiCreate = async function (collection, record) {
+        const s = await NS.getCurrentSession();
+        return NS.xrpc('com.atproto.repo.createRecord', { body: { repo: s.did, collection, record } });
+    };
+    NS.apiDelete = async function (collection, rkey) {
+        const s = await NS.getCurrentSession();
+        return NS.xrpc('com.atproto.repo.deleteRecord', { body: { repo: s.did, collection, rkey } });
+    };
+
+    const nowIso = () => new Date().toISOString();
+    const shuffle = arr => { const a = arr.slice(); for (let i = a.length - 1; i > 0; i--) { const j = NS.rand(0, i); [a[i], a[j]] = [a[j], a[i]]; } return a; };
+    const guardOf = myGen => () => myGen !== NS.loopGeneration || NS.state.paused;
+
+    /* ───────── فلترة المنشورات (API) ───────── */
+    NS.apiPostOk = function (post) {
+        if (!post || !post.uri || !post.cid) return false;
+        const a = post.author || {};
+        const me = String(NS.state.myHandle || '').toLowerCase();
+        if ((a.handle || '').toLowerCase() === me) return false;
+        const v = a.viewer || {};
+        if (v.muted || v.blockedBy || v.blocking) return false;
+        if (post.labels && post.labels.length) return false;
+        const text = (post.record && post.record.text) || '';
+        if (NS.containsBlacklisted(text + ' ' + (a.handle || ''))) return false;
+        if (!NS.matchesKeywords(text)) return false;
+        if (NS.state.onlyArabic && !NS.isArabicText(text)) return false;
+        if (NS.state.languageFilter && NS.state.languageFilter !== 'ar' && !NS.matchesLanguage(text)) return false;
+        if (NS.state.skipNoAvatar && !a.avatar) return false;
+        return true;
+    };
+
+    NS.apiAct = async function (kind, post) {
+        const a = post.author || {};
+        try {
+            if (kind === 'like') {
+                await NS.apiCreate('app.bsky.feed.like', { $type: 'app.bsky.feed.like', subject: { uri: post.uri, cid: post.cid }, createdAt: nowIso() });
+                NS.state.processedLikes.push(post.uri);
+                NS.bumpStat('likes'); NS.dailyIncrement('likes');
+                NS.pushLog('api-like', `❤️ @${a.handle}`);
+                NS.state.lastClickResult = '✅ إعجاب (API)';
+            } else if (kind === 'repost') {
+                await NS.apiCreate('app.bsky.feed.repost', { $type: 'app.bsky.feed.repost', subject: { uri: post.uri, cid: post.cid }, createdAt: nowIso() });
+                NS.state.processedReposts.push(post.uri);
+                NS.bumpStat('reposts'); NS.dailyIncrement('reposts');
+                NS.pushLog('api-repost', `🔁 @${a.handle}`);
+            } else if (kind === 'follow') {
+                await NS.apiCreate('app.bsky.graph.follow', { $type: 'app.bsky.graph.follow', subject: a.did, createdAt: nowIso() });
+                NS.state.processedFollows.push(a.handle);
+                NS.bumpStat('follows'); NS.dailyIncrement('follows');
+                NS.pushLog('api-follow', `👤 @${a.handle}`);
+            }
+            NS.rateRecord();
+            return true;
+        } catch (e) {
+            if (kind === 'like') NS.state.processedLikes.push(post.uri);
+            if (kind === 'follow') NS.state.processedFollows.push(a.handle);
+            NS.pushLog('api-act-fail', `❌ ${kind} @${a.handle}: ${e.message}`);
+            return false;
+        }
+    };
+
+    // معالجة قائمة منشورات: إعجاب/إعادة نشر/متابعة بحدود لكل دورة
+    NS.apiProcess = async function (posts, o, myGen) {
+        const s = NS.state, guard = guardOf(myGen);
+        let n = 0, likes = 0, reposts = 0, follows = 0;
+        const kws = NS.parseList(s.repostKeywords);
+        for (const post of posts) {
+            if (guard()) return n;
+            if (!NS.apiPostOk(post)) continue;
+            const a = post.author || {}, v = post.viewer || {}, av = a.viewer || {};
+            const gap = () => NS.sleepGen(NS.rand(1500, 4000), myGen);
+
+            if (o.like && likes < o.maxLike && !v.like && !s.processedLikes.includes(post.uri) &&
+                Math.random() * 100 <= s.likeRatio && NS.dailyCheck('likes') && NS.rateCheck()) {
+                likes++;
+                if (s.dryRun) NS.pushLog('dry', `إعجاب (API) @${a.handle}`);
+                else if (await NS.apiAct('like', post)) { n++; await gap(); }
+            }
+            if (guard()) return n;
+            if (o.repost && reposts < o.maxRepost && !v.repost && !s.processedReposts.includes(post.uri) &&
+                (!kws.length || kws.some(w => ((post.record && post.record.text) || '').toLowerCase().includes(w))) &&
+                NS.dailyCheck('reposts') && NS.rateCheck()) {
+                reposts++;
+                if (s.dryRun) NS.pushLog('dry', `إعادة نشر (API) @${a.handle}`);
+                else if (await NS.apiAct('repost', post)) { n++; await gap(); }
+            }
+            if (guard()) return n;
+            if (o.follow && follows < o.maxFollow && !av.following && a.did &&
+                !s.processedFollows.includes(a.handle) && Math.random() * 100 <= s.followRatio &&
+                NS.dailyCheck('follows') && NS.rateCheck()) {
+                follows++;
+                if (s.dryRun) NS.pushLog('dry', `متابعة (API) @${a.handle}`);
+                else if (await NS.apiAct('follow', post)) { n++; await gap(); }
+            }
+        }
+        if (n) NS.saveSettings();
+        return n;
+    };
+
+    /* (1) وضع API: الإعجاب/المتابعة/إعادة النشر من الـ Feed */
+    NS.apiFeedActions = async function (myGen) {
+        const s = NS.state;
+        let items = null;
+        const feed = String(s.apiFeedUri || '').trim();
+        if (feed) {
+            try { items = (await NS.xrpc('app.bsky.feed.getFeed', { params: { feed, limit: 30 } })).feed; }
+            catch (e) { NS.pushLog('api-info', 'ℹ️ تعذّر قراءة الـ Feed — استخدام الخط الزمني'); }
+        }
+        if (!items) items = (await NS.xrpc('app.bsky.feed.getTimeline', { params: { limit: 30 } })).feed;
+        const posts = shuffle((items || []).map(i => i && i.post).filter(Boolean));
+        return NS.apiProcess(posts, {
+            like: s.autoLike, repost: s.autoRepost, follow: s.autoFollow,
+            maxLike: Math.max(1, Number(s.apiPerRunLikes) || 5), maxRepost: 1, maxFollow: 2
+        }, myGen);
+    };
+
+    /* (2) تفاعل مستهدف بالكلمات المفتاحية */
+    NS.apiKeywordTask = async function (myGen) {
+        const s = NS.state;
+        const qs = String(s.kwQueries || '').split('\n').map(x => x.trim()).filter(Boolean);
+        if (!qs.length) return 0;
+        const idx = (Number(s.kwIdx) || 0) % qs.length;
+        s.kwIdx = idx + 1;
+        const q = qs[idx];
+        let lang = /^[a-z]{2,3}$/i.test(s.languageFilter || '') ? s.languageFilter.toLowerCase() : (s.onlyArabic ? 'ar' : '');
+        const res = await NS.xrpc('app.bsky.feed.searchPosts', { params: { q, sort: 'latest', limit: 25, lang } });
+        const posts = shuffle(res.posts || []);
+        NS.pushLog('api-info', `🔎 «${q}» — ${posts.length} نتيجة`);
+        const max = Math.max(1, Number(s.kwMaxPerRun) || 5);
+        return NS.apiProcess(posts, { like: s.kwLike, follow: s.kwFollow, repost: false, maxLike: max, maxRepost: 0, maxFollow: Math.ceil(max / 2) }, myGen);
+    };
+
+    /* (3) إلغاء متابعة من لا يتابعك عبر API */
+    NS.apiUnfollowTask = async function (myGen) {
+        const s = NS.state, guard = guardOf(myGen);
+        if (!NS.dailyCheck('unfollows')) return 0;
+        const did = (await NS.getCurrentSession()).did;
+        const wl = new Set(NS.parseList(s.whitelist).map(x => x.replace(/^@/, '')));
+        let cursor, all = [];
+        for (let i = 0; i < 10; i++) {
+            const r = await NS.xrpc('app.bsky.graph.getFollows', { params: { actor: did, limit: 100, cursor } });
+            all = all.concat(r.follows || []);
+            cursor = r.cursor;
+            if (!cursor) break;
+            await NS.sleep(300);
+        }
+        const cand = all.filter(f => {
+            const v = f.viewer || {};
+            return v.following && !v.followedBy && !wl.has(String(f.handle || '').toLowerCase());
+        }).reverse(); // الأقدم أولاً
+        NS.pushLog('api-info', `🧹 ${all.length} متابَع — ${cand.length} لا يتابعونك`);
+        const max = Math.max(1, Number(s.apiUnfollowMax) || 10);
+        const grace = Math.max(0, Number(s.apiUnfollowGraceDays) || 0) * 86400000;
+        let n = 0, checks = 0;
+        for (const f of cand) {
+            if (guard() || n >= max || !NS.dailyCheck('unfollows') || !NS.rateCheck()) break;
+            const rkey = String(f.viewer.following).split('/').pop();
+            if (grace > 0) {
+                if (checks++ >= 40) break;
+                try {
+                    const rec = await NS.xrpc('com.atproto.repo.getRecord', { params: { repo: did, collection: 'app.bsky.graph.follow', rkey } });
+                    const created = Date.parse(rec && rec.value && rec.value.createdAt);
+                    if (created && Date.now() - created < grace) continue;
+                } catch (e) { continue; }
+            }
+            if (s.dryRun) { NS.pushLog('dry', `إلغاء متابعة (API) @${f.handle}`); n++; continue; }
+            try {
+                await NS.apiDelete('app.bsky.graph.follow', rkey);
+                NS.rateRecord();
+                NS.bumpStat('unfollows'); NS.dailyIncrement('unfollows');
+                NS.state.unfollowedUsers.push(f.handle);
+                NS.pushLog('api-unfollow', `🧹 @${f.handle}`);
+                n++;
+            } catch (e) { NS.pushLog('api-act-fail', `❌ unfollow @${f.handle}: ${e.message}`); }
+            if (!await NS.sleepGen(NS.rand(2000, 4500), myGen)) break;
+        }
+        if (n) NS.saveSettings();
+        return s.dryRun ? 0 : n;
+    };
+
+    /* (12) إشراف + (13) تنبيهات: استطلاع الإشعارات */
+    NS.modEvaluate = function (author) {
+        const s = NS.state, v = author.viewer || {};
+        if (v.following || v.followedBy) return null;
+        const h = String(author.handle || '').toLowerCase();
+        if (NS.parseList(s.whitelist).map(x => x.replace(/^@/, '')).includes(h)) return null;
+        const hay = [author.handle, author.displayName, author.description].join(' ').toLowerCase();
+        const kws = NS.parseList(s.modKeywords);
+        if (kws.some(k => hay.includes(k))) return 'كلمة محظورة';
+        if (s.modNoAvatar && !author.avatar) {
+            const created = Date.parse(author.createdAt || author.indexedAt || '');
+            if (created && Date.now() - created < (Number(s.modMinAgeDays) || 7) * 86400000) return 'بلا صورة وحساب جديد';
+        }
+        return null;
+    };
+
+    NS.apiNotifTask = async function (myGen) {
+        const s = NS.state;
+        const res = await NS.xrpc('app.bsky.notification.listNotifications', { params: { limit: 50 } });
+        const list = res.notifications || [];
+        if (!list.length) return 0;
+        const seen = s.notifySeenAt ? Date.parse(s.notifySeenAt) : 0;
+        const fresh = seen ? list.filter(n => Date.parse(n.indexedAt) > seen) : [];
+        s.notifySeenAt = list[0].indexedAt;
+        NS.saveSettings();
+        if (!fresh.length) return 0;
+
+        // تنبيهات
+        if (s.notifyEnabled && NS.notifyExternal) {
+            const wanted = fresh.filter(n => ['mention', 'reply', 'quote'].includes(n.reason) ? s.notifyMentions : (n.reason === 'follow' ? s.notifyFollows : false));
+            const names = { mention: 'إشارة', reply: 'رد', quote: 'اقتباس', follow: 'متابعة جديدة' };
+            wanted.slice(0, 5).forEach(n => {
+                const a = n.author || {};
+                const t = (n.record && n.record.text) ? ': ' + String(n.record.text).slice(0, 160) : '';
+                NS.notifyExternal(`🔔 ${names[n.reason] || n.reason} من @${a.handle}${t}`);
+            });
+            if (wanted.length > 5) NS.notifyExternal(`🔔 …و ${wanted.length - 5} إشعارات أخرى`);
+        }
+
+        // إشراف
+        let n = 0;
+        if (s.modEnabled) {
+            const done = new Set(s.modDone);
+            const max = Math.max(1, Number(s.modMaxPerRun) || 5);
+            for (const it of fresh) {
+                if (n >= max || guardOf(myGen)()) break;
+                const a = it.author;
+                if (!a || !a.did || done.has(a.did)) continue;
+                const why = NS.modEvaluate(a);
+                if (!why) continue;
+                done.add(a.did); s.modDone.push(a.did);
+                if (s.dryRun) { NS.pushLog('dry', `إشراف (${s.modAction}) @${a.handle} — ${why}`); continue; }
+                try {
+                    if (s.modAction === 'block') await NS.apiCreate('app.bsky.graph.block', { $type: 'app.bsky.graph.block', subject: a.did, createdAt: nowIso() });
+                    else await NS.xrpc('app.bsky.graph.muteActor', { body: { actor: a.did } });
+                    NS.pushLog('mod', `🚫 ${s.modAction === 'block' ? 'حظر' : 'كتم'} @${a.handle} — ${why}`);
+                    n++;
+                } catch (e) { NS.pushLog('api-fail', `❌ إشراف @${a.handle}: ${e.message}`); }
+                await NS.sleepGen(NS.rand(1000, 2500), myGen);
+            }
+            NS.saveSettings();
+        }
+        return 0;
+    };
+
+    /* (9)(10)(11) تحليلات */
+    NS.apiSnapshot = async function () {
+        const did = (await NS.getCurrentSession()).did;
+        const p = await NS.xrpc('app.bsky.actor.getProfile', { params: { actor: did } });
+        const d = NS.todayStr();
+        const row = { d, f: p.followersCount || 0, g: p.followsCount || 0, p: p.postsCount || 0 };
+        const g = NS.state.growth;
+        const i = g.findIndex(x => x.d === d);
+        if (i >= 0) g[i] = row; else g.push(row);
+        NS.state.growth = g.slice(-365);
+        NS.forceSaveSettings();
+        NS.renderGrowth();
+        return row;
+    };
+
+    NS.apiAuthorPosts = async function (maxPages) {
+        const did = (await NS.getCurrentSession()).did;
+        let cursor, out = [];
+        for (let i = 0; i < (maxPages || 2); i++) {
+            const r = await NS.xrpc('app.bsky.feed.getAuthorFeed', { params: { actor: did, limit: 50, filter: 'posts_no_replies', cursor } });
+            (r.feed || []).forEach(it => { if (!it.reason && it.post) out.push(it.post); });
+            cursor = r.cursor;
+            if (!cursor) break;
+            await NS.sleep(300);
+        }
+        return out;
+    };
+    const score = p => (p.likeCount || 0) + 2 * (p.repostCount || 0) + 3 * (p.replyCount || 0) + 2 * (p.quoteCount || 0);
+    NS.postScore = score;
+
+    NS.apiTopPosts = async function () {
+        const posts = await NS.apiAuthorPosts(2);
+        const top = posts.slice().sort((a, b) => score(b) - score(a)).slice(0, 5);
+        const byHour = {};
+        posts.forEach(p => {
+            const t = Date.parse(p.record && p.record.createdAt);
+            if (!t) return;
+            const h = new Date(t).getHours();
+            (byHour[h] = byHour[h] || { sum: 0, n: 0 });
+            byHour[h].sum += score(p); byHour[h].n++;
+        });
+        const hours = Object.entries(byHour).map(([h, v]) => ({ h: +h, avg: v.sum / v.n, n: v.n }))
+            .filter(x => x.n >= 2).sort((a, b) => b.avg - a.avg).slice(0, 3);
+        NS.topPostsCache = { top, hours, total: posts.length };
+        NS.renderTopPosts();
+        return NS.topPostsCache;
+    };
+
+    /* (8) إعادة نشر أفضل منشوراتك القديمة */
+    NS.apiBestRepost = async function () {
+        const s = NS.state;
+        if (Date.now() - (Number(s.bestRepostLast) || 0) < (Number(s.bestRepostEveryDays) || 7) * 86400000) return 0;
+        if (!NS.dailyCheck('reposts')) return 0;
+        const minAge = (Number(s.bestRepostMinDays) || 30) * 86400000;
+        const posts = await NS.apiAuthorPosts(3);
+        const pick = posts.filter(p => {
+            const t = Date.parse(p.record && p.record.createdAt);
+            return t && Date.now() - t > minAge && !(p.viewer && p.viewer.repost) && !s.bestReposted.includes(p.uri);
+        }).sort((a, b) => score(b) - score(a))[0];
+        s.bestRepostLast = Date.now();
+        if (!pick) { NS.pushLog('api-info', 'ℹ️ لا يوجد منشور قديم مناسب لإعادة النشر'); NS.saveSettings(); return 0; }
+        if (s.dryRun) { NS.pushLog('dry', `إعادة نشر أفضل منشور: "${String(pick.record.text).slice(0, 40)}"`); return 0; }
+        await NS.apiCreate('app.bsky.feed.repost', { $type: 'app.bsky.feed.repost', subject: { uri: pick.uri, cid: pick.cid }, createdAt: nowIso() });
+        s.bestReposted.push(pick.uri);
+        NS.bumpStat('reposts'); NS.dailyIncrement('reposts');
+        NS.pushLog('api-repost', `⭐ أفضل منشور قديم: "${String(pick.record.text).slice(0, 40)}"`);
+        NS.forceSaveSettings();
+        return 1;
+    };
+
+    /* (11) تصدير المتابعين/المتابَعين CSV */
+    NS.exportGraphCsv = async function (kind, onProgress) {
+        const did = (await NS.getCurrentSession()).did;
+        const api = kind === 'followers' ? 'app.bsky.graph.getFollowers' : 'app.bsky.graph.getFollows';
+        const rows = [['handle', 'did', 'displayName', 'followsMe', 'iFollow']];
+        let cursor, pages = 0;
+        do {
+            const r = await NS.xrpc(api, { params: { actor: did, limit: 100, cursor } });
+            (r[kind] || []).forEach(p => rows.push([p.handle, p.did, p.displayName || '',
+                (kind === 'followers' || (p.viewer && p.viewer.followedBy)) ? '1' : '0',
+                (kind === 'follows' || (p.viewer && p.viewer.following)) ? '1' : '0']));
+            cursor = r.cursor; pages++;
+            if (onProgress) onProgress(rows.length - 1);
+            await NS.sleep(350);
+        } while (cursor && pages < 60);
+        const csv = '\ufeff' + rows.map(r => r.map(c => '"' + String(c).replace(/"/g, '""') + '"').join(',')).join('\n');
+        const a = document.createElement('a');
+        a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }));
+        a.download = `bsky-${kind}-${NS.todayStr()}.csv`;
+        a.click();
+        return rows.length - 1;
+    };
+
+    /* (5) نشر دوري */
+    NS.computeNextRun = function (item, from) {
+        const d = new Date(from);
+        d.setSeconds(0, 0); d.setMinutes(0); d.setHours(Number(item.hour) || 0);
+        if (d.getTime() <= from) d.setDate(d.getDate() + 1);
+        if (item.freq === 'weekly') {
+            let g = 0;
+            while (d.getDay() !== Number(item.dow) && g++ < 8) d.setDate(d.getDate() + 1);
+        }
+        return d.getTime();
+    };
+
+    NS.checkRecurringPosts = function () {
+        const s = NS.state, now = Date.now();
+        if (!Array.isArray(s.recurring)) return;
+        s.recurring.forEach(item => {
+            if (!item || !item.texts || !item.texts.length) return;
+            if (!item.nextRun) item.nextRun = NS.computeNextRun(item, now);
+            if (item.nextRun > now) return;
+            const key = 'rec_' + item.id;
+            if (NS._publishingIds.has(key)) return;
+            // فات الموعد بأكثر من 6 ساعات (المتصفح كان مغلقاً) → نتخطّاه
+            if (now - item.nextRun > 6 * 3600000) { item.nextRun = NS.computeNextRun(item, now); NS.saveSettings(); return; }
+            if (!NS.dailyCheck('posts')) return;
+            NS._publishingIds.add(key);
+            const text = item.texts[(Number(item.idx) || 0) % item.texts.length];
+            NS.publishScheduledPost({ id: key + '_' + now, text, accountIdx: item.accountIdx }).then(ok => {
+                NS._publishingIds.delete(key);
+                const cur = NS.state.recurring.find(x => x.id === item.id);
+                if (!cur) return;
+                if (ok) { cur.idx = (Number(cur.idx) || 0) + 1; cur.nextRun = NS.computeNextRun(cur, Date.now()); cur.fails = 0; }
+                else { cur.fails = (cur.fails || 0) + 1; cur.nextRun = cur.fails >= 3 ? NS.computeNextRun(cur, Date.now()) : Date.now() + 30 * 60000; }
+                NS.forceSaveSettings(); NS.renderRecurring();
+            }).catch(() => NS._publishingIds.delete(key));
+        });
+    };
+
+    /* (6) نشر من RSS */
+    NS.rssCheck = async function () {
+        const s = NS.state;
+        if (!s.rssUrl) throw new Error('رابط RSS فارغ');
+        const r = await NS.http(s.rssUrl, { headers: { Accept: 'application/rss+xml, application/atom+xml, application/xml, text/xml, */*' } });
+        if (!r.ok) throw new Error('HTTP ' + r.status);
+        const xml = new DOMParser().parseFromString(await r.text(), 'text/xml');
+        if (xml.querySelector('parsererror')) throw new Error('RSS غير صالح');
+        const items = Array.from(xml.querySelectorAll('item, entry')).slice(0, 30).map(it => {
+            const g = sel => { const e = it.querySelector(sel); return e ? (e.textContent || '').trim() : ''; };
+            let link = g('link');
+            const le = it.querySelector('link[href]');
+            if (le) link = le.getAttribute('href') || link;
+            const title = g('title');
+            const guid = g('guid') || g('id') || link;
+            const desc = (g('description') || g('summary') || g('content')).replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 200);
+            return { title, link, guid, desc };
+        }).filter(i => i.link && i.title);
+
+        if (!s.rssInit) {
+            items.forEach(i => s.rssSeen.push(i.guid));
+            s.rssInit = true; s.rssSeen = s.rssSeen.slice(-500);
+            NS.forceSaveSettings();
+            NS.pushLog('rss', `📰 تم تسجيل ${items.length} مقال حالي كمقروء — الجديد فقط سيُنشر`);
+            return 0;
+        }
+        const seen = new Set(s.rssSeen);
+        const fresh = items.filter(i => !seen.has(i.guid)).reverse();
+        if (!fresh.length) return 0;
+        if (!NS.dailyCheck('posts')) { NS.pushLog('limit', '⛔ حد المنشورات'); return 0; }
+        const it = fresh[0];
+        const build = title => String(s.rssTemplate || '{title}\n\n{link}')
+            .replace(/\{title\}/g, title).replace(/\{link\}/g, it.link).replace(/\{summary\}/g, it.desc);
+        const glen = t => (typeof Intl !== 'undefined' && Intl.Segmenter) ? [...new Intl.Segmenter().segment(t)].length : [...t].length;
+        let title = it.title, text = build(title);
+        for (let g = 0; glen(text) > 300 && title.length > 10 && g < 50; g++) {
+            title = title.slice(0, Math.max(10, title.length - (glen(text) - 298))).trim() + '…';
+            text = build(title);
+        }
+        if (s.dryRun) { NS.pushLog('dry', `RSS: "${it.title.slice(0, 40)}"`); return 0; }
+        const ok = await NS.publishScheduledPost({ id: 'rss_' + Date.now(), text,
+            external: { uri: it.link, title: it.title.slice(0, 300), description: it.desc }, accountIdx: -1 });
+        s.rssSeen.push(it.guid); // حتى لو فشل لا نكرر المحاولة بلا نهاية
+        s.rssSeen = s.rssSeen.slice(-500);
+        NS.forceSaveSettings();
+        if (ok) NS.pushLog('rss', `📰 نُشر: ${it.title.slice(0, 40)}`);
+        return ok ? 1 : 0;
+    };
+
+    /* ───────── المُجدول الرئيسي للمهام عبر API ───────── */
+    NS.apiTick = async function (myGen) {
+        if (!NS.hasAppPassword()) return 0;
+        const s = NS.state, guard = guardOf(myGen);
+        let n = 0;
+        const due = (key, ms) => { const now = Date.now(); if (now - (NS.apiLast[key] || 0) < ms) return false; NS.apiLast[key] = now; return true; };
+        const run = async (name, fn) => {
+            try { return (await fn()) || 0; }
+            catch (e) { NS.pushLog('api-fail', `❌ ${name}: ${e.message}`); NS.captureError(e, 'api.' + name); return 0; }
+        };
+
+        if (NS.apiModeOn() && (s.autoLike || s.autoFollow || s.autoRepost) && due('feed', 45000)) {
+            n += await run('feed', () => NS.apiFeedActions(myGen)); if (guard()) return n;
+        }
+        if (s.kwEnabled && due('kw', Math.max(5, Number(s.kwEveryMin) || 10) * 60000)) {
+            n += await run('kw', () => NS.apiKeywordTask(myGen)); if (guard()) return n;
+        }
+        if (s.apiUnfollow && due('unf', 30 * 60000)) {
+            n += await run('unfollow', () => NS.apiUnfollowTask(myGen)); if (guard()) return n;
+        }
+        if (s.rssEnabled && s.rssUrl && due('rss', Math.max(10, Number(s.rssIntervalMin) || 60) * 60000)) {
+            n += await run('rss', () => NS.rssCheck()); if (guard()) return n;
+        }
+        if ((s.notifyEnabled || s.modEnabled) && due('notif', 5 * 60000)) {
+            n += await run('notif', () => NS.apiNotifTask(myGen)); if (guard()) return n;
+        }
+        if (s.trackGrowth !== false && due('snap', 6 * 3600000)) {
+            await run('snapshot', () => NS.apiSnapshot());
+        }
+        if (s.bestRepostEnabled && due('best', 6 * 3600000)) {
+            n += await run('best-repost', () => NS.apiBestRepost());
+        }
+        return n;
+    };
+
+    /* ═══════════════ الواجهة ═══════════════ */
+    const origHTML = NS.buildDashboardHTML;
+    NS.buildDashboardHTML = function () {
+        let h = origHTML();
+        const s = NS.state, esc = NS.esc;
+        const chk = (id, key, label) => `<label><input type="checkbox" id="${id}" ${s[key] ? 'checked' : ''}> ${label}</label>`;
+        const num = (id, key, ph, min, max) => `<input type="number" id="${id}" value="${esc(s[key])}" placeholder="${ph}" min="${min}" max="${max}">`;
+        const txt = (id, key, ph) => `<input type="text" id="${id}" value="${esc(s[key])}" placeholder="${ph}">`;
+        const area = (id, key, rows, ph) => `<textarea id="${id}" rows="${rows}" class="b11-textarea" placeholder="${ph || ''}">${esc(s[key])}</textarea>`;
+        const sec = (title, color, body) => `<div class="b11-section"><div class="b11-section-title" style="color:${color};">${title}</div>${body}</div>`;
+        const hint = t => `<div style="font-size:9px;color:#94a3b8;">${t}</div>`;
+
+        const tabs = `<button class="b11-tab" data-t="auto">🤖 أتمتة</button><button class="b11-tab" data-t="content">📡 محتوى</button>`;
+
+        const panes = `
+        <div class="b11-pane" data-p="auto" style="display:none">
+            ${sec('⚡ وضع API', '#22c55e',
+                chk('b11-api-mode', 'apiMode', 'الإعجاب/المتابعة/إعادة النشر عبر API (أسرع وأثبت)') +
+                hint('يحتاج كلمة مرور التطبيق (تبويب ⏰ نشر). يعمل بدون فتح صفحات أو تمرير، وتُحترم كل الفلاتر والحدود.') +
+                txt('b11-api-feed', 'apiFeedUri', 'at://… رابط Feed (فارغ = الخط الزمني)') +
+                num('b11-api-likes', 'apiPerRunLikes', 'إعجابات لكل دورة', 1, 20))}
+            ${sec('🔎 تفاعل بالكلمات المفتاحية', '#0085ff',
+                chk('b11-kw-en', 'kwEnabled', 'تفعيل') +
+                area('b11-kw-q', 'kwQueries', 3, 'بحث في كل سطر، مثال:\n#تصوير\nبرمجة جافاسكربت') +
+                chk('b11-kw-like', 'kwLike', 'إعجاب بالنتائج') + chk('b11-kw-follow', 'kwFollow', 'متابعة أصحابها') +
+                `<div class="b11-btn-row">${num('b11-kw-max', 'kwMaxPerRun', 'حد لكل دورة', 1, 20)}${num('b11-kw-every', 'kwEveryMin', 'كل كم دقيقة', 5, 240)}</div>`)}
+            ${sec('🧹 إلغاء متابعة عبر API', '#f97316',
+                chk('b11-unf-api', 'apiUnfollow', 'إلغاء متابعة من لا يتابعك (الأقدم أولاً)') +
+                `<div class="b11-btn-row">${num('b11-unf-max', 'apiUnfollowMax', 'حد لكل مرة', 1, 100)}${num('b11-unf-grace', 'apiUnfollowGraceDays', 'مهلة أيام', 0, 60)}</div>` +
+                num('b11-unf-daily', 'dailyLimitUnfollows', 'حد يومي', 0, 1000) +
+                `<label style="font-size:10px;">✅ قائمة بيضاء (لا يُلغى متابعتها، سطر لكل حساب):</label>` + area('b11-whitelist', 'whitelist', 3, 'friend.bsky.social'))}
+            ${sec('🛡️ الحماية التلقائية', '#ef4444',
+                chk('b11-safety', 'autoSafety', 'إيقاف مؤقت عند 429/403 أو ارتفاع نسبة الفشل') +
+                chk('b11-ramp', 'rampUp', 'تسخين تدريجي للحدود (30٪ ثم 60٪ ثم 100٪ خلال أسبوع)') +
+                `<div id="b11-safety-status" style="font-size:10px;background:#0a121e;padding:6px;border-radius:4px;margin:4px 0;"></div>` +
+                `<button id="b11-safety-clear" class="b11-btn gray">▶️ إلغاء الإيقاف المؤقت الآن</button>`)}
+            ${sec('🚫 إشراف تلقائي (من الإشعارات)', '#a855f7',
+                chk('b11-mod-en', 'modEnabled', 'تفعيل (لا يمسّ من تتابعه أو يتابعك)') +
+                area('b11-mod-kw', 'modKeywords', 3, 'كلمات في الاسم/الوصف تُكتم أو تُحظر') +
+                chk('b11-mod-noav', 'modNoAvatar', 'بلا صورة + حساب جديد') +
+                `<div class="b11-btn-row">${num('b11-mod-age', 'modMinAgeDays', 'عمر الحساب (أيام)', 1, 365)}${num('b11-mod-max', 'modMaxPerRun', 'حد لكل فحص', 1, 20)}</div>` +
+                `<select id="b11-mod-action" class="b11-textarea" style="padding:6px 8px;"><option value="mute" ${s.modAction === 'mute' ? 'selected' : ''}>كتم</option><option value="block" ${s.modAction === 'block' ? 'selected' : ''}>حظر</option></select>`)}
+            ${sec('⭐ إعادة نشر أفضل منشوراتك', '#eab308',
+                chk('b11-best-en', 'bestRepostEnabled', 'إعادة نشر أفضل منشور قديم دورياً') +
+                `<div class="b11-btn-row">${num('b11-best-every', 'bestRepostEveryDays', 'كل كم يوم', 1, 90)}${num('b11-best-min', 'bestRepostMinDays', 'أقدم من (يوم)', 1, 365)}</div>`)}
+        </div>
+
+        <div class="b11-pane" data-p="content" style="display:none">
+            ${sec('🔄 نشر دوري', '#22c55e',
+                area('b11-rec-texts', 'recText', 3, 'نص المنشور. لعدة نصوص تتناوب افصل بينها بسطر ===') +
+                `<div class="b11-btn-row"><select id="b11-rec-freq" class="b11-textarea" style="padding:6px 8px;"><option value="daily">يومياً</option><option value="weekly">أسبوعياً</option></select>
+                  <select id="b11-rec-dow" class="b11-textarea" style="padding:6px 8px;"><option value="6">السبت</option><option value="0">الأحد</option><option value="1">الاثنين</option><option value="2">الثلاثاء</option><option value="3">الأربعاء</option><option value="4">الخميس</option><option value="5">الجمعة</option></select></div>` +
+                `<input type="number" id="b11-rec-hour" value="12" min="0" max="23" placeholder="الساعة (0-23)">` +
+                `<button id="b11-rec-add" class="b11-btn green">➕ إضافة منشور دوري</button>` +
+                hint('الحساب الناشر يُؤخذ من قائمة "الحساب الناشر" في تبويب ⏰ نشر. فاتت المواعيد أثناء إغلاق المتصفح تُتخطّى.') +
+                `<div id="b11-rec-list"></div>`)}
+            ${sec('📰 النشر من RSS', '#f59e0b',
+                chk('b11-rss-en', 'rssEnabled', 'نشر المقالات الجديدة تلقائياً') +
+                txt('b11-rss-url', 'rssUrl', 'https://example.com/feed.xml') +
+                num('b11-rss-int', 'rssIntervalMin', 'فحص كل (دقيقة)', 10, 1440) +
+                area('b11-rss-tpl', 'rssTemplate', 3, '{title} {link} {summary}') +
+                `<button id="b11-rss-test" class="b11-btn blue">🔍 فحص الآن</button>` +
+                hint('أول فحص يسجّل المقالات الحالية كمقروءة ولا ينشرها. عند طلب Tampermonkey السماح بنطاق الموقع اختر "Always allow".'))}
+            ${sec('🔔 تنبيهات خارجية (Telegram / Discord)', '#06b6d4',
+                chk('b11-nt-en', 'notifyEnabled', 'تفعيل التنبيهات') +
+                chk('b11-nt-mention', 'notifyMentions', 'إشارات وردود واقتباسات') +
+                chk('b11-nt-follow', 'notifyFollows', 'متابعون جدد') +
+                chk('b11-nt-err', 'notifyErrors', 'الأخطاء والإيقاف المؤقت') +
+                `<input type="password" id="b11-sec-tgtoken" placeholder="Telegram Bot Token" autocomplete="off">
+                 <input type="password" id="b11-sec-tgchat" placeholder="Telegram Chat ID" autocomplete="off">
+                 <input type="password" id="b11-sec-discord" placeholder="Discord Webhook URL" autocomplete="off">` +
+                `<div id="b11-sec-status" style="font-size:10px;color:#94a3b8;"></div>` +
+                `<div class="b11-btn-row"><button id="b11-sec-save" class="b11-btn blue">💾 حفظ مشفّراً</button><button id="b11-sec-test" class="b11-btn gray">🔔 اختبار</button></div>`)}
+        </div>`;
+
+        const analytics = `
+            <div class="b11-section">
+                <div class="b11-section-title">👥 نمو المتابعين</div>
+                ${chk('b11-growth-en', 'trackGrowth', 'تسجيل يومي (API)')}
+                <canvas id="b11-growth" width="340" height="110" style="background:#0f172a;border-radius:6px;"></canvas>
+                <div id="b11-growth-info" style="font-size:10px;color:#94a3b8;"></div>
+                <button id="b11-an-refresh" class="b11-btn blue">🔄 تحديث التحليلات</button>
+                <div class="b11-section-title" style="margin-top:6px;">🏆 أفضل منشوراتك</div>
+                <div id="b11-top-posts" style="font-size:10px;background:#0f172a;padding:6px;border-radius:4px;">اضغط تحديث</div>
+                <div id="b11-best-hours" style="font-size:10px;color:#60a5fa;margin-top:4px;"></div>
+                <div class="b11-btn-row">
+                    <button id="b11-csv-followers" class="b11-btn gray">⬇️ متابعون CSV</button>
+                    <button id="b11-csv-follows" class="b11-btn gray">⬇️ متابَعون CSV</button>
+                </div>
+                <div id="b11-csv-status" style="font-size:10px;color:#94a3b8;"></div>
+            </div>`;
+
+        const postExtra = `
+                <label style="font-size:10px;">🔗 اقتباس منشور (رابط bsky.app اختياري):</label>
+                <input type="text" id="b11-post-quote" placeholder="https://bsky.app/profile/…/post/…">
+                <div id="b11-post-count" style="font-size:10px;color:#94a3b8;"></div>
+                <div style="font-size:9px;color:#94a3b8;">💡 لسلسلة Thread افصل بين المنشورات بسطر يحتوي --- فقط</div>`;
+
+        h = h.replace('<button class="b11-tab" data-t="errors">', () => tabs + '<button class="b11-tab" data-t="errors">');
+        h = h.replace('<div class="b11-pane" data-p="errors"', () => panes + '<div class="b11-pane" data-p="errors"');
+        h = h.replace('<button id="b11-reset-stats"', () => analytics + '<button id="b11-reset-stats"');
+        h = h.replace('<button id="b11-add-post" class="b11-btn green">', () => postExtra + '<button id="b11-add-post" class="b11-btn green">');
+        return h;
+    };
+
+    /* عرض */
+    NS.renderSafety = function () {
+        const el = document.getElementById('b11-safety-status');
+        if (!el) return;
+        const until = Number(NS.state.safetyPauseUntil) || 0;
+        const f = NS.rampFactor();
+        const days = NS.state.botStartedAt ? Math.floor((Date.now() - NS.state.botStartedAt) / 86400000) : 0;
+        let html = until > Date.now()
+            ? `<div style="color:#ef4444;">⛔ موقوف مؤقتاً حتى ${new Date(until).toLocaleTimeString('ar-EG')} — ${NS.esc(NS.state.safetyReason || '')}</div>`
+            : `<div style="color:#22c55e;">✅ لا يوجد إيقاف مؤقت</div>`;
+        html += `<div>📈 معامل الحدود الحالي: ×${f} ${NS.state.rampUp ? `(اليوم ${days} من التشغيل)` : '(التسخين معطّل)'}</div>`;
+        el.innerHTML = html;
+    };
+
+    NS.renderRecurring = function () {
+        const el = document.getElementById('b11-rec-list');
+        if (!el) return;
+        const list = NS.state.recurring || [];
+        if (!list.length) { el.innerHTML = '<div style="color:#64748b;text-align:center;font-size:10px;">لا توجد منشورات دورية</div>'; return; }
+        const days = ['الأحد', 'الاثنين', 'الثلاثاء', 'الأربعاء', 'الخميس', 'الجمعة', 'السبت'];
+        el.innerHTML = list.map(r => `
+            <div style="background:#0a121e;padding:6px 8px;border-radius:5px;margin:4px 0;font-size:10px;border:1px solid #1e293b;display:flex;justify-content:space-between;gap:6px;">
+                <div style="min-width:0;flex:1;">
+                    <div style="color:#cbd5e1;word-break:break-word;">${NS.esc((r.texts[0] || '').slice(0, 45))}${r.texts.length > 1 ? ` (+${r.texts.length - 1} نص)` : ''}</div>
+                    <div style="color:#94a3b8;font-size:9px;">${r.freq === 'weekly' ? 'أسبوعياً ' + days[r.dow] : 'يومياً'} ${r.hour}:00 • التالي: ${r.nextRun ? new Date(r.nextRun).toLocaleString('ar-EG') : '—'}</div>
+                </div>
+                <button data-del-rec="${NS.esc(r.id)}" style="background:#ef4444;border:none;color:#fff;border-radius:4px;cursor:pointer;padding:4px 8px;">🗑️</button>
+            </div>`).join('');
+        el.querySelectorAll('[data-del-rec]').forEach(b => b.onclick = () => {
+            NS.state.recurring = NS.state.recurring.filter(x => x.id !== b.dataset.delRec);
+            NS.forceSaveSettings(); NS.renderRecurring();
+        });
+    };
+
+    NS.renderGrowth = function () {
+        const cv = document.getElementById('b11-growth');
+        if (!cv) return;
+        const ctx = cv.getContext('2d'), W = cv.width, H = cv.height;
+        ctx.clearRect(0, 0, W, H);
+        const g = (NS.state.growth || []).slice(-30);
+        const info = document.getElementById('b11-growth-info');
+        if (g.length < 2) {
+            ctx.fillStyle = '#64748b'; ctx.font = '11px sans-serif';
+            ctx.fillText('تحتاج يومين من البيانات على الأقل', 10, H / 2);
+            if (info && g.length) info.innerText = `المتابعون الآن: ${g[g.length - 1].f}`;
+            return;
+        }
+        const vals = g.map(x => x.f), min = Math.min(...vals), max = Math.max(...vals), span = Math.max(1, max - min);
+        ctx.strokeStyle = '#0085ff'; ctx.lineWidth = 2; ctx.beginPath();
+        g.forEach((x, i) => {
+            const px = 10 + i * ((W - 20) / (g.length - 1));
+            const py = H - 20 - ((x.f - min) / span) * (H - 40);
+            i ? ctx.lineTo(px, py) : ctx.moveTo(px, py);
+        });
+        ctx.stroke();
+        ctx.fillStyle = '#64748b'; ctx.font = '9px sans-serif';
+        ctx.fillText(g[0].d.slice(5), 6, H - 6); ctx.fillText(g[g.length - 1].d.slice(5), W - 34, H - 6);
+        const diff = vals[vals.length - 1] - vals[0];
+        if (info) info.innerText = `المتابعون: ${vals[vals.length - 1]} • التغيّر خلال ${g.length} يوم: ${diff >= 0 ? '+' : ''}${diff}`;
+    };
+
+    NS.renderTopPosts = function () {
+        const el = document.getElementById('b11-top-posts'), hr = document.getElementById('b11-best-hours');
+        const c = NS.topPostsCache;
+        if (!el || !c) return;
+        if (!c.top.length) { el.innerText = 'لا توجد منشورات'; return; }
+        el.innerHTML = c.top.map(p => {
+            const rkey = String(p.uri).split('/').pop();
+            const link = `https://bsky.app/profile/${encodeURIComponent((p.author && p.author.handle) || '')}/post/${rkey}`;
+            return `<div style="margin:3px 0;">⭐ ${NS.postScore(p)} (❤️${p.likeCount || 0} 🔁${p.repostCount || 0} 💬${p.replyCount || 0}) — <a href="${link}" target="_blank" style="color:#60a5fa;">${NS.esc(String((p.record && p.record.text) || '').slice(0, 40))}</a></div>`;
+        }).join('');
+        if (hr) hr.innerText = c.hours.length
+            ? '⏰ أفضل أوقات نشر لك: ' + c.hours.map(x => `${x.h}:00 (متوسط ${x.avg.toFixed(1)})`).join(' | ')
+            : `(تحليل ${c.total} منشوراً — لا بيانات كافية لتحديد أفضل ساعة بعد)`;
+    };
+
+    /* ربط الأحداث */
+    const origBind = NS.bindDashboardEvents;
+    NS.bindDashboardEvents = function (panel, mini) {
+        origBind(panel, mini);
+        NS.bindExtras(panel);
+    };
+
+    NS.bindExtras = function (panel) {
+        const $ = id => document.getElementById(id);
+        const bs = (id, key, kind) => {
+            const el = $(id);
+            if (!el) return;
+            if (kind === 'check') el.onchange = e => { NS.state[key] = e.target.checked; NS.saveSettings(); if (key === 'rampUp') NS.renderSafety(); };
+            else if (kind === 'num') el.oninput = e => { const v = parseFloat(e.target.value); if (!isNaN(v)) { NS.state[key] = v; NS.saveSettings(); } };
+            else if (kind === 'select') el.onchange = e => { NS.state[key] = e.target.value; NS.saveSettings(); };
+            else el.oninput = e => { NS.state[key] = e.target.value; NS.saveSettings(); };
+            el.onblur = () => NS.forceSaveSettings();
+        };
+        [['b11-api-mode', 'apiMode'], ['b11-kw-en', 'kwEnabled'], ['b11-kw-like', 'kwLike'], ['b11-kw-follow', 'kwFollow'],
+         ['b11-unf-api', 'apiUnfollow'], ['b11-safety', 'autoSafety'], ['b11-ramp', 'rampUp'], ['b11-mod-en', 'modEnabled'],
+         ['b11-mod-noav', 'modNoAvatar'], ['b11-best-en', 'bestRepostEnabled'], ['b11-rss-en', 'rssEnabled'],
+         ['b11-nt-en', 'notifyEnabled'], ['b11-nt-mention', 'notifyMentions'], ['b11-nt-follow', 'notifyFollows'],
+         ['b11-nt-err', 'notifyErrors'], ['b11-growth-en', 'trackGrowth']].forEach(([id, k]) => bs(id, k, 'check'));
+        [['b11-api-likes', 'apiPerRunLikes'], ['b11-kw-max', 'kwMaxPerRun'], ['b11-kw-every', 'kwEveryMin'],
+         ['b11-unf-max', 'apiUnfollowMax'], ['b11-unf-grace', 'apiUnfollowGraceDays'], ['b11-unf-daily', 'dailyLimitUnfollows'],
+         ['b11-mod-age', 'modMinAgeDays'], ['b11-mod-max', 'modMaxPerRun'], ['b11-best-every', 'bestRepostEveryDays'],
+         ['b11-best-min', 'bestRepostMinDays'], ['b11-rss-int', 'rssIntervalMin']].forEach(([id, k]) => bs(id, k, 'num'));
+        [['b11-api-feed', 'apiFeedUri'], ['b11-kw-q', 'kwQueries'], ['b11-whitelist', 'whitelist'], ['b11-mod-kw', 'modKeywords'],
+         ['b11-rss-tpl', 'rssTemplate']].forEach(([id, k]) => bs(id, k, 'text'));
+        bs('b11-mod-action', 'modAction', 'select');
+        const rssUrl = $('b11-rss-url');
+        if (rssUrl) rssUrl.oninput = e => { NS.state.rssUrl = e.target.value.trim(); NS.state.rssInit = false; NS.state.rssSeen = []; NS.saveSettings(); };
+
+        // حماية
+        const sc = $('b11-safety-clear'); if (sc) sc.onclick = () => NS.clearSafetyPause();
+
+        // نشر دوري
+        const recAdd = $('b11-rec-add');
+        if (recAdd) recAdd.onclick = () => {
+            const raw = ($('b11-rec-texts').value || '').trim();
+            const texts = raw.split(/\n[ \t]*===[ \t]*\n/).map(t => t.trim()).filter(Boolean);
+            if (!texts.length) { alert('أدخل نص المنشور'); return; }
+            const acc = $('b11-post-account') ? parseInt($('b11-post-account').value, 10) : -1;
+            const item = { id: Date.now() + '_' + Math.random().toString(36).slice(2, 6), texts,
+                freq: $('b11-rec-freq').value, dow: parseInt($('b11-rec-dow').value, 10),
+                hour: Math.min(23, Math.max(0, parseInt($('b11-rec-hour').value, 10) || 0)),
+                idx: 0, accountIdx: isNaN(acc) ? -1 : acc };
+            item.nextRun = NS.computeNextRun(item, Date.now());
+            NS.state.recurring.push(item);
+            NS.forceSaveSettings();
+            $('b11-rec-texts').value = '';
+            NS.renderRecurring();
+        };
+
+        // RSS
+        const rssTest = $('b11-rss-test');
+        if (rssTest) rssTest.onclick = async () => {
+            rssTest.disabled = true; rssTest.innerText = '⏳...';
+            try {
+                const wasInit = NS.state.rssInit;
+                const n = await NS.rssCheck();
+                alert(wasInit ? (n ? '✅ تم نشر مقال جديد' : 'ℹ️ لا توجد مقالات جديدة') : '✅ تم تسجيل المقالات الحالية كمقروءة. الجديد فقط سيُنشر.');
+            } catch (e) { alert('❌ ' + e.message); }
+            rssTest.disabled = false; rssTest.innerText = '🔍 فحص الآن';
+        };
+
+        // أسرار التنبيهات
+        const secStatus = () => {
+            const el = $('b11-sec-status');
+            if (el) el.innerText = `Telegram: ${NS.hasSecret('tgToken') && NS.hasSecret('tgChat') ? '✅' : '—'} | Discord: ${NS.hasSecret('discord') ? '✅' : '—'} (محفوظة مشفّرة)`;
+        };
+        secStatus();
+        const secSave = $('b11-sec-save');
+        if (secSave) secSave.onclick = async () => {
+            const map = { 'b11-sec-tgtoken': 'tgToken', 'b11-sec-tgchat': 'tgChat', 'b11-sec-discord': 'discord' };
+            for (const [id, name] of Object.entries(map)) {
+                const el = $(id);
+                if (el && el.value.trim()) {
+                    if (name === 'discord' && !/^https:\/\/(discord|discordapp)\.com\/api\/webhooks\//.test(el.value.trim())) { alert('رابط Discord Webhook غير صالح'); continue; }
+                    await NS.setSecret(name, el.value.trim()); el.value = '';
+                }
+            }
+            secStatus();
+        };
+        const secTest = $('b11-sec-test');
+        if (secTest) secTest.onclick = async () => {
+            const ok = await NS.notifyExternal('✅ اختبار تنبيه من بوت بلو سكاي', true);
+            alert(ok ? '✅ أُرسل الاختبار' : '❌ فشل — تحقق من البيانات المحفوظة');
+        };
+
+        // تحليلات
+        const anRefresh = $('b11-an-refresh');
+        if (anRefresh) anRefresh.onclick = async () => {
+            if (!NS.hasAppPassword()) { alert('احفظ كلمة مرور التطبيق أولاً (تبويب ⏰ نشر)'); return; }
+            anRefresh.disabled = true; anRefresh.innerText = '⏳...';
+            try { await NS.apiSnapshot(); await NS.apiTopPosts(); } catch (e) { alert('❌ ' + e.message); }
+            anRefresh.disabled = false; anRefresh.innerText = '🔄 تحديث التحليلات';
+        };
+        ['followers', 'follows'].forEach(kind => {
+            const b = $('b11-csv-' + kind);
+            if (!b) return;
+            b.onclick = async () => {
+                if (!NS.hasAppPassword()) { alert('احفظ كلمة مرور التطبيق أولاً'); return; }
+                b.disabled = true;
+                try {
+                    const n = await NS.exportGraphCsv(kind, c => { const st = $('b11-csv-status'); if (st) st.innerText = `⏳ ${c} حساب...`; });
+                    const st = $('b11-csv-status'); if (st) st.innerText = `✅ تم تصدير ${n} حساب`;
+                } catch (e) { alert('❌ ' + e.message); }
+                b.disabled = false;
+            };
+        });
+
+        // منشور جديد: اقتباس + عدّاد
+        const txtEl = $('b11-post-text'), cntEl = $('b11-post-count');
+        const updateCount = () => {
+            if (!txtEl || !cntEl) return;
+            const parts = txtEl.value.split(/\n[ \t]*---[ \t]*\n/).map(t => t.trim());
+            const glen = t => (typeof Intl !== 'undefined' && Intl.Segmenter) ? [...new Intl.Segmenter().segment(t)].length : [...t].length;
+            const f = NS.buildFacets(txtEl.value);
+            cntEl.innerHTML = parts.map((p, i) => { const l = glen(p); return `<span style="color:${l > 300 ? '#ef4444' : '#94a3b8'}">${parts.length > 1 ? 'جزء ' + (i + 1) + ': ' : ''}${l}/300</span>`; }).join(' • ')
+                + (f.length ? ` • 🔗 ${f.length} رابط/هاشتاج` : '');
+        };
+        if (txtEl) { txtEl.addEventListener('input', updateCount); updateCount(); }
+        const addBtn = $('b11-add-post');
+        if (addBtn) {
+            const orig = addBtn.onclick;
+            addBtn.onclick = () => {
+                const before = NS.state.scheduledPosts.length;
+                const q = ($('b11-post-quote').value || '').trim();
+                orig();
+                if (NS.state.scheduledPosts.length > before) {
+                    if (q) { NS.state.scheduledPosts[NS.state.scheduledPosts.length - 1].quoteUrl = q; NS.forceSaveSettings(); }
+                    $('b11-post-quote').value = '';
+                    updateCount();
+                }
+            };
+        }
+
+        // تحديث العرض عند فتح التبويبات
+        panel.querySelectorAll('.b11-tab').forEach(tab => {
+            tab.addEventListener('click', () => {
+                if (tab.dataset.t === 'auto') NS.renderSafety();
+                if (tab.dataset.t === 'content') { NS.renderRecurring(); secStatus(); }
+                if (tab.dataset.t === 'analytic') { NS.renderGrowth(); NS.renderTopPosts(); }
+            });
+        });
+        NS.renderSafety(); NS.renderRecurring(); NS.renderGrowth();
+    };
+
+    console.log('📦 extras محمّل - v' + NS.version);
 })();
 
 
-/* ═══════════════════════════════════════════════════════════
-   src/update.js
-   ═══════════════════════════════════════════════════════════ */
+/* ═══════════════════ theme — ثيم ليلي (v1.0.25) ═══════════════════ */
+(function () {
+    'use strict';
+    const NS = window.__BSKY;
+    if (!NS) return;
+
+    // ثلاثة أنماط ليلية (كلها داكنة فتبقى ألوان العناصر الداخلية مقروءة)
+    const THEMES = [['midnight', 'ليلي أزرق'], ['oled', 'أسود OLED'], ['aurora', 'أورورا بنفسجي']];
+
+    NS.getTheme = () => {
+        const t = NS.state.theme;
+        return THEMES.some(x => x[0] === t) ? t : 'midnight'; // 'dark'/'light' القديمة → ليلي أزرق
+    };
+
+    NS.applyTheme = function () {
+        const t = NS.getTheme();
+        [document.getElementById(NS.PANEL_ID), document.getElementById(NS.PANEL_ID + '-mini')].forEach(el => {
+            if (!el) return;
+            THEMES.forEach(x => el.classList.remove('b11-t-' + x[0]));
+            el.classList.add('b11-t-' + t);
+        });
+    };
+
+    // حالة التشغيل تظهر كنقطة ملوّنة على الشعار
+    NS.applyRunState = function () {
+        const el = document.getElementById(NS.PANEL_ID);
+        if (!el) return;
+        const safety = (Number(NS.state.safetyPauseUntil) || 0) > Date.now();
+        el.setAttribute('data-run', safety ? 'safety' : (NS.state.paused ? 'paused' : 'running'));
+    };
+
+    NS.injectCSS = function () {
+        const old = document.getElementById('b11-css');
+        if (old) old.remove();
+        const s = NS.state, P = '#' + NS.PANEL_ID, M = P + '-mini';
+        const w = (s.panelSize && s.panelSize.w) || 400, h = (s.panelSize && s.panelSize.h) || 600;
+        const css = document.createElement('style');
+        css.id = 'b11-css';
+        css.textContent = `
+/* ───── ألوان الأنماط ───── */
+.b11-t-midnight{--bg0:#060a18;--bg1:#0d1530;--card:rgba(18,28,58,.62);--inset:#070c1e;--border:#233157;--text:#e8eeff;--muted:#8c9bc4;--accent:#4f8cff;--accent-d:#2f63d6;--accent2:#22d3ee;--glow:rgba(79,140,255,.45);--ring:rgba(79,140,255,.35);--track:#1a2548;--hdr1:#16224a;--hdr2:#0b1228;--aur1:rgba(79,140,255,.16);--aur2:rgba(34,211,238,.09);--gray1:#2f3d6b;--gray2:#222e55;}
+.b11-t-oled{--bg0:#000;--bg1:#05060a;--card:rgba(255,255,255,.04);--inset:#000;--border:#1d2030;--text:#f4f6fb;--muted:#7f8aa3;--accent:#38bdf8;--accent-d:#0284c7;--accent2:#34d399;--glow:rgba(56,189,248,.42);--ring:rgba(56,189,248,.3);--track:#14161f;--hdr1:#0c0e16;--hdr2:#000;--aur1:rgba(56,189,248,.07);--aur2:rgba(52,211,153,.05);--gray1:#262a3a;--gray2:#1a1d2a;}
+.b11-t-aurora{--bg0:#090514;--bg1:#160a30;--card:rgba(58,28,108,.38);--inset:#080413;--border:#3a2569;--text:#f5ecff;--muted:#b5a1dc;--accent:#a855f7;--accent-d:#7e22ce;--accent2:#f472b6;--glow:rgba(168,85,247,.5);--ring:rgba(168,85,247,.35);--track:#261549;--hdr1:#2a1260;--hdr2:#120726;--aur1:rgba(168,85,247,.2);--aur2:rgba(244,114,182,.1);--gray1:#44307a;--gray2:#31205a;}
+
+@keyframes b11-fade{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}
+@keyframes b11-pulse{0%,100%{box-shadow:0 0 0 1px rgba(255,255,255,.14),0 8px 22px var(--glow)}50%{box-shadow:0 0 0 1px rgba(255,255,255,.2),0 8px 34px var(--glow)}}
+@keyframes b11-blink{0%,100%{opacity:1}50%{opacity:.35}}
+
+/* ───── اللوحة ───── */
+${P}{position:fixed;top:70px;right:20px;z-index:99999;width:${w}px;height:${h}px;max-width:calc(100vw - 20px);max-height:calc(100vh - 20px);
+ color:var(--text);border-radius:18px;border:1px solid var(--border);
+ background:
+  radial-gradient(1px 1px at 12% 7%,rgba(255,255,255,.75),transparent),
+  radial-gradient(1px 1px at 38% 20%,rgba(255,255,255,.5),transparent),
+  radial-gradient(1.5px 1.5px at 72% 11%,rgba(255,255,255,.65),transparent),
+  radial-gradient(1px 1px at 88% 30%,rgba(255,255,255,.4),transparent),
+  radial-gradient(1px 1px at 55% 4%,rgba(255,255,255,.5),transparent),
+  radial-gradient(120% 70% at 100% 0%,var(--aur1),transparent 55%),
+  radial-gradient(90% 60% at 0% 100%,var(--aur2),transparent 60%),
+  linear-gradient(165deg,var(--bg1),var(--bg0));
+ box-shadow:0 24px 60px rgba(0,0,0,.65),0 0 0 1px rgba(255,255,255,.03),0 0 46px -12px var(--glow);
+ font-family:'Segoe UI',Tahoma,'Noto Sans Arabic',system-ui,-apple-system,sans-serif;font-size:12px;
+ flex-direction:column;overflow:hidden;direction:rtl;text-align:right;color-scheme:dark;box-sizing:border-box;}
+${P} *{box-sizing:border-box;}
+
+/* ───── الرأس ───── */
+#b11-header{padding:12px 14px;background:linear-gradient(135deg,var(--hdr1),var(--hdr2));display:flex;justify-content:space-between;align-items:center;cursor:move;border-bottom:1px solid var(--border);user-select:none;}
+.b11-brand{display:flex;align-items:center;gap:11px;}
+.b11-logo{position:relative;width:36px;height:36px;border-radius:11px;background:linear-gradient(135deg,var(--accent),var(--accent2));color:#fff;display:flex;align-items:center;justify-content:center;font-weight:900;font-size:20px;box-shadow:0 0 18px var(--glow),inset 0 1px 0 rgba(255,255,255,.35);}
+.b11-logo::after{content:'';position:absolute;bottom:-3px;inset-inline-end:-3px;width:12px;height:12px;border-radius:50%;border:2px solid var(--bg0);background:#64748b;}
+${P}[data-run="running"] .b11-logo::after{background:#22c55e;box-shadow:0 0 9px #22c55e;animation:b11-blink 1.8s infinite;}
+${P}[data-run="paused"] .b11-logo::after{background:#f59e0b;box-shadow:0 0 8px #f59e0b;}
+${P}[data-run="safety"] .b11-logo::after{background:#ef4444;box-shadow:0 0 9px #ef4444;animation:b11-blink 1s infinite;}
+.b11-title{font-weight:800;font-size:14px;letter-spacing:.2px;background:linear-gradient(90deg,#fff,var(--accent2));-webkit-background-clip:text;background-clip:text;color:transparent;}
+.b11-ver{font-size:9.5px;color:var(--accent2);font-weight:700;opacity:.9;}
+.b11-controls{display:flex;gap:5px;}
+.b11-icon{width:28px;height:28px;border:1px solid var(--border);border-radius:9px;background:rgba(255,255,255,.05);color:var(--muted);cursor:pointer;font-size:12px;transition:all .15s;}
+.b11-icon:hover{background:var(--ring);color:#fff;border-color:var(--accent);}
+
+/* ───── التبويبات (شبكة 5 × 2) ───── */
+#b11-tabs{display:grid;grid-template-columns:repeat(5,1fr);gap:5px;padding:8px 10px;background:rgba(0,0,0,.2);border-bottom:1px solid var(--border);flex-shrink:0;}
+.b11-tab{min-width:0;min-height:34px;display:flex;align-items:center;justify-content:center;text-align:center;line-height:1.25;padding:4px 2px;font-size:10px;font-weight:700;font-family:inherit;color:var(--muted);background:transparent;border:1px solid transparent;border-radius:9px;cursor:pointer;white-space:normal;transition:all .18s;}
+.b11-tab:hover{color:var(--text);background:rgba(255,255,255,.06);}
+.b11-tab.active{color:#fff;background:linear-gradient(135deg,var(--accent),var(--accent-d));border-color:rgba(255,255,255,.16);box-shadow:0 4px 14px var(--glow);}
+
+/* ───── المحتوى ───── */
+#b11-body{flex:1;padding:12px;overflow-y:auto;overflow-x:hidden;scrollbar-width:thin;scrollbar-color:var(--border) transparent;}
+#b11-body::-webkit-scrollbar{width:7px;}
+#b11-body::-webkit-scrollbar-thumb{background:var(--border);border-radius:4px;}
+#b11-body::-webkit-scrollbar-thumb:hover{background:var(--accent);}
+.b11-pane{animation:b11-fade .25s ease;}
+.b11-section{background:var(--card);border:1px solid var(--border);border-radius:13px;padding:10px 12px;margin:9px 0;backdrop-filter:blur(6px);box-shadow:0 6px 18px rgba(0,0,0,.25),inset 0 1px 0 rgba(255,255,255,.045);}
+.b11-section-title{display:flex;align-items:center;font-weight:800;font-size:11.5px;margin-bottom:8px;color:var(--text);}
+.b11-section-title::before{content:'';display:inline-block;width:6px;height:6px;border-radius:50%;background:currentColor;margin-inline-end:7px;box-shadow:0 0 9px currentColor;flex:0 0 auto;}
+
+/* ───── النماذج ───── */
+${P} label{display:flex;align-items:center;gap:9px;font-size:11.5px;margin:6px 0;cursor:pointer;color:var(--text);line-height:1.45;}
+${P} input[type="checkbox"]{appearance:none;-webkit-appearance:none;flex:0 0 auto;width:34px;height:19px;margin:0;border-radius:999px;cursor:pointer;
+ border:1px solid var(--border);background-color:var(--track);
+ background-image:radial-gradient(circle at center,#e8eeff 0,#e8eeff 6.5px,transparent 7px);background-size:19px 19px;background-repeat:no-repeat;background-position:0 center;
+ transition:background-position .22s cubic-bezier(.4,0,.2,1),background-color .2s,box-shadow .2s;}
+${P} input[type="checkbox"]:checked{background-color:var(--accent);background-position:100% center;box-shadow:0 0 11px var(--glow);}
+${P} input[type="checkbox"]:focus-visible{outline:none;box-shadow:0 0 0 3px var(--ring);}
+${P} input[type="text"],${P} input[type="number"],${P} input[type="password"],${P} input[type="datetime-local"],${P} input[type="file"],${P} select,${P} .b11-textarea{
+ width:100%;font-size:11.5px;font-family:inherit;padding:8px 10px;margin:4px 0;background:var(--inset);color:var(--text);border:1px solid var(--border);border-radius:10px;transition:border-color .15s,box-shadow .15s;}
+${P} input[type="text"],${P} input[type="password"],${P} .b11-textarea{unicode-bidi:plaintext;text-align:start;}
+${P} input[type="password"]{direction:ltr;}
+${P} .b11-textarea{line-height:1.55;resize:vertical;min-height:38px;}
+${P} input::placeholder,${P} textarea::placeholder{color:var(--muted);opacity:.65;}
+${P} input:focus,${P} select:focus,${P} textarea:focus{outline:none;border-color:var(--accent);box-shadow:0 0 0 3px var(--ring);}
+${P} select{cursor:pointer;appearance:none;-webkit-appearance:none;padding-left:30px;
+ background-image:linear-gradient(45deg,transparent 50%,var(--muted) 50%),linear-gradient(135deg,var(--muted) 50%,transparent 50%);
+ background-position:15px calc(50% + 1px),20px calc(50% + 1px);background-size:5px 5px,5px 5px;background-repeat:no-repeat;}
+${P} select option{background:var(--bg1);color:var(--text);}
+${P} input[type="file"]{padding:6px 8px;cursor:pointer;}
+${P} input[type="file"]::file-selector-button{margin-inline-end:8px;padding:4px 10px;border:none;border-radius:7px;background:var(--gray1);color:var(--text);cursor:pointer;font-family:inherit;}
+
+/* ───── الأزرار ───── */
+.b11-btn{width:100%;padding:9px 10px;border:1px solid rgba(255,255,255,.09);border-radius:11px;font-weight:700;font-size:11.5px;cursor:pointer;margin:4px 0;color:#fff;font-family:inherit;
+ box-shadow:0 4px 14px rgba(0,0,0,.35),inset 0 1px 0 rgba(255,255,255,.13);transition:transform .12s,filter .15s,box-shadow .15s;}
+.b11-btn:hover{transform:translateY(-1px);filter:brightness(1.13);}
+.b11-btn:active{transform:translateY(0) scale(.99);}
+.b11-btn:disabled{opacity:.55;cursor:wait;transform:none;}
+.b11-btn.green{background:linear-gradient(135deg,#10b981,#047857);}
+.b11-btn.blue{background:linear-gradient(135deg,var(--accent),var(--accent-d));}
+.b11-btn.gray{background:linear-gradient(135deg,var(--gray1),var(--gray2));}
+.b11-btn.purple{background:linear-gradient(135deg,#8b5cf6,#6d28d9);}
+.b11-btn.red{background:linear-gradient(135deg,#f43f5e,#be123c);}
+#b11-toggle{padding:13px;font-size:14px;font-weight:900;border-radius:13px;margin:10px 0;letter-spacing:.4px;}
+#b11-toggle.green{box-shadow:0 6px 22px rgba(16,185,129,.4),inset 0 1px 0 rgba(255,255,255,.18);}
+#b11-toggle.red{box-shadow:0 6px 22px rgba(244,63,94,.4),inset 0 1px 0 rgba(255,255,255,.18);}
+.b11-btn-row{display:grid;grid-template-columns:1fr 1fr;gap:7px;margin:5px 0;}
+.b11-btn-row > *{min-width:0;}
+.b11-btn-row .b11-btn{margin:0;}
+
+/* ───── الحالة والأرقام ───── */
+.b11-status{display:flex;flex-wrap:wrap;gap:6px;padding:9px;background:var(--inset);border:1px solid var(--border);border-radius:12px;font-size:10.5px;margin-bottom:8px;justify-content:space-around;}
+.b11-status span{padding:3px 9px;border-radius:999px;background:rgba(255,255,255,.05);border:1px solid var(--border);}
+.b11-last{background:var(--card);padding:9px 11px;border-radius:11px;font-size:10.5px;margin-bottom:8px;border:1px solid var(--border);color:var(--muted);}
+.b11-last b{color:var(--text);}
+.b11-stats{display:grid;grid-template-columns:repeat(3,1fr);gap:7px;margin-bottom:8px;}
+.b11-stats div{background:var(--card);padding:10px 4px;border-radius:11px;text-align:center;font-size:11px;border:1px solid var(--border);font-weight:600;box-shadow:inset 0 1px 0 rgba(255,255,255,.04);}
+.b11-stats b{display:block;font-size:15px;margin-top:2px;color:var(--accent2);text-shadow:0 0 12px var(--glow);}
+#b11-log-box,.b11-list{background:var(--inset);padding:10px;border-radius:11px;font-size:10.5px;color:var(--text);max-height:380px;overflow-y:auto;font-family:'Cascadia Code',Consolas,'Segoe UI',monospace;line-height:1.7;border:1px solid var(--border);direction:ltr;text-align:left;unicode-bidi:plaintext;}
+.b11-missing-media{cursor:help;color:#ef4444;font-weight:bold;}
+.b11-new-profile-form{background:rgba(255,255,255,.03);border:1px dashed var(--accent);border-radius:11px;padding:9px;margin:7px 0;}
+.b11-app-pass-hint{background:var(--ring);border-radius:9px;padding:7px 9px;font-size:9.5px;color:var(--text);margin:5px 0;line-height:1.5;}
+.b11-app-pass-hint a{color:var(--accent2);text-decoration:underline;word-break:break-all;}
+${P} a{color:var(--accent2);}
+
+/* ───── تذييل ومقبض التحجيم ───── */
+#b11-footer{padding:7px 12px;font-size:10px;color:var(--accent2);background:rgba(0,0,0,.25);border-top:1px solid var(--border);text-align:center;}
+#b11-footer::before{content:'●';margin-inline-end:6px;font-size:8px;vertical-align:1px;}
+#b11-resize{position:absolute;bottom:0;left:0;width:22px;height:22px;cursor:nwse-resize;background:linear-gradient(135deg,transparent 50%,var(--accent) 50%,var(--accent) 60%,transparent 60%,transparent 70%,var(--accent) 70%,var(--accent) 80%,transparent 80%);opacity:.55;border-bottom-left-radius:18px;}
+#b11-resize:hover{opacity:1;}
+
+/* ───── عناصر بألوان مضمّنة قديمة → تتبع الثيم ───── */
+${P} [style*="#0a121e"],${P} [style*="#0f172a"]{background:var(--inset) !important;}
+${P} [style*="#1e293b"]{border-color:var(--border) !important;}
+${P} [style*="#1e3a5f"]{background:linear-gradient(135deg,var(--ring),transparent) !important;border-color:var(--accent) !important;}
+${P} [style*="#94a3b8"]{color:var(--muted) !important;}
+${P} canvas{border:1px solid var(--border);border-radius:11px;max-width:100%;}
+
+/* ───── الزر العائم (الملغّر) ───── */
+${M}{background:linear-gradient(135deg,var(--accent),var(--accent2)) !important;border-radius:16px !important;width:52px !important;height:52px !important;
+ box-shadow:0 0 0 1px rgba(255,255,255,.14),0 8px 24px var(--glow) !important;animation:b11-pulse 3s ease-in-out infinite;transition:transform .15s;}
+${M}:hover{transform:scale(1.08);}
+`;
+        document.head.appendChild(css);
+    };
+
+    // نقطة حالة التشغيل
+    const origToggle = NS.updateToggleButton;
+    NS.updateToggleButton = function () { origToggle(); NS.applyRunState(); };
+    const origSafety = NS.renderSafety;
+    NS.renderSafety = function () { if (origSafety) origSafety(); NS.applyRunState(); };
+
+    // ربط زر الثيم (يتنقّل بين الأنماط الليلية الثلاثة)
+    const origBind = NS.bindDashboardEvents;
+    NS.bindDashboardEvents = function (panel, mini) {
+        origBind(panel, mini);
+        NS.applyTheme();
+        NS.applyRunState();
+        const tb = document.getElementById('b11-theme');
+        if (tb) {
+            tb.innerText = '🎨';
+            tb.title = 'تبديل الثيم';
+            tb.onclick = () => {
+                const i = THEMES.findIndex(x => x[0] === NS.getTheme());
+                const nx = THEMES[(i + 1) % THEMES.length];
+                NS.state.theme = nx[0];
+                NS.saveSettings();
+                NS.applyTheme();
+                NS.setFooter('🎨 الثيم: ' + nx[1]);
+            };
+        }
+    };
+
+    console.log('📦 theme محمّل - v' + NS.version);
+})();
+
+
+/* ═══════════════════ update ═══════════════════ */
 (function () {
     'use strict';
     const NS = window.__BSKY;
@@ -3376,7 +4805,6 @@
         return 0;
     };
 
-    // ✅ حساب SHA-256 للمحتوى المُنزَّل
     async function sha256Hex(text) {
         try {
             const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
@@ -3434,7 +4862,6 @@
             NS.pushLog('update', `🆕 v${latest}`);
             NS.setFooter(`🆕 v${latest}`);
             NS.notify('🆕 تحديث', `v${latest}`);
-            // ✅ عرض SHA-256 للتحقق قبل التثبيت
             const msg = `🆕 تحديث متوفر!\n\n` +
                 `الحالي: v${current}\n` +
                 `الجديد: v${latest}\n\n` +
@@ -3453,7 +4880,6 @@
         return false;
     };
 
-    // ✅ حفظ الملف محلياً بدل redirect مباشر — المستخدم يراجعه
     NS.installUpdate = function (text) {
         try {
             const blob = new Blob([text], { type: 'text/javascript' });
@@ -3465,7 +4891,6 @@
             setTimeout(() => URL.revokeObjectURL(url), 10000);
             alert('✅ تم تنزيل الملف.\nراجعه ثم ثبّته من مدير السكربتات.');
         } catch (e) {
-            // fallback
             window.open(UPDATE_URL, '_blank');
         }
     };
@@ -3486,13 +4911,11 @@
         if (last === 0) setTimeout(() => NS.checkForUpdate(true), 60000);
     };
 
-    console.log('📦 update.js محمّل - v' + NS.version);
+    console.log('📦 update محمّل - v' + NS.version);
 })();
 
 
-/* ═══════════════════════════════════════════════════════════
-   navigator.js — التنقّل الآلي
-   ═══════════════════════════════════════════════════════════ */
+/* ═══════════════════ navigator — التنقّل الآلي ═══════════════════ */
 (function () {
     'use strict';
     const NS = window.__BSKY;
@@ -3560,7 +4983,7 @@
         }
     };
 
-    console.log('📦 navigator.js محمّل');
+    console.log('📦 navigator محمّل');
 })();
 
 
@@ -3578,23 +5001,23 @@
         'populatePostAccountSelect', 'addNewProfile', 'doReplyToNotifications',
         'doReplyToMessages', 'collectEngagers', 'startBot', 'stopBot',
         'updateToggleButton', 'getCurrentSession', 'getProfileSession',
-        'setAppPassword', 'hasAppPassword', 'safeAssign'
+        'setAppPassword', 'hasAppPassword', 'safeAssign', 'refreshSessionFor', 'apiTick', 'checkRecurringPosts', 'xrpc'
     ];
     const missing = requiredFunctions.filter(fn => typeof NS[fn] !== 'function');
     if (missing.length) { console.error('❌ دوال مفقودة:', missing.join(', ')); return; }
     console.log('✅ كل وحدات البوت جاهزة');
 
+    // ✅ لا ينتظر <main> ولا #splash — يكفي وجود #root ومحتوى تفاعلي
     NS.waitForReactApp = async function (timeoutMs) {
-        timeoutMs = timeoutMs || 60000;
+        timeoutMs = timeoutMs || 20000;
         const start = Date.now();
         while (Date.now() - start < timeoutMs) {
             const root = document.getElementById('root');
-            const splash = document.getElementById('splash');
-            if (root && root.children.length > 0 && !splash) {
-                const hasContent = document.querySelector('main') &&
-                    (document.querySelectorAll('button, [role="button"]').length > 5 ||
-                     document.querySelectorAll('[data-testid^="feed-item"]').length > 0 ||
-                     document.querySelectorAll('a[href^="/messages/"]').length > 0);
+            if (root && root.children.length > 0) {
+                const hasContent =
+                    document.querySelectorAll('button, [role="button"]').length > 5 ||
+                    document.querySelectorAll('[data-testid^="feed-item"], [data-testid^="feedItem-by-"]').length > 0 ||
+                    document.querySelectorAll('a[href^="/messages/"]').length > 0;
                 if (hasContent) {
                     await NS.sleep(1500);
                     return true;
@@ -3602,13 +5025,14 @@
             }
             await NS.sleep(300);
         }
-        console.warn('⚠️ انتهت المهلة');
+        console.warn('⚠️ انتهت المهلة — سيتم التشغيل على أي حال');
         return false;
     };
 
     (async function startup() {
         try {
-            await NS.waitForReactApp(60000);
+            await NS.waitForReactApp(20000);
+            if (!NS.state.botStartedAt) { NS.state.botStartedAt = Date.now(); NS.forceSaveSettings(); }
             NS.createDashboard();
             if (NS.state.paused) {
                 NS.setFooter('⏸️ البوت موقوف — اضغط "تشغيل"');
@@ -3618,6 +5042,9 @@
             }
             NS.autoCheckUpdate();
             NS.checkUpdateOnInstall();
+            if (NS.state.dryRun) {
+                console.log('🧪 وضع التجربة مفعّل — لن ينفّذ البوت أي إجراء فعلي. ألغِه من تبويب 🎯 تفاعل.');
+            }
             console.log(`🚀 بوت بلو سكاي v${NS.version} يعمل`);
             console.log('💡 Shift+B للوحة');
         } catch (e) {
