@@ -67,11 +67,22 @@ for idx, (name, mk, body) in enumerate(modules, 1):
     (ROOT / 'src' / fname).write_text(f'// bsky-bot module: {name}\n{mk}\n{body}\n', encoding='utf-8')
     requires.append(f'// @require      https://raw.githubusercontent.com/{REPO}/main/src/{fname}?v={NEW}')
 
-header = header.replace(OLD, NEW).rstrip('\n') + '\n' + '\n'.join(requires) + '\n// ==/UserScript==\n'
+header = header.replace(OLD, NEW).rstrip('\n')
+header_full = header + '\n// ==/UserScript==\n'
+header = header + '\n' + '\n'.join(requires) + '\n// ==/UserScript==\n'
 main = header + preamble + '\n/* ════════════════ بدء التشغيل ════════════════ */\n' + startup + '\n'
 (ROOT / 'bsky-bot.user.js').write_text(main, encoding='utf-8')
 
-print('✅ تم التقسيم')
+# نسخة الملف الواحد: بدون @require وبدون أي اعتماد على GitHub (للتثبيت المباشر في Tampermonkey)
+full = header_full + preamble
+for idx, (name, mk, body) in enumerate(modules, 1):
+    if name == 'core':
+        body = body.replace("'" + OLD + "'", "'" + NEW + "'")
+    full += '\n' + mk + '\n' + body + '\n'
+full += '\n/* ════════════════ بدء التشغيل ════════════════ */\n' + startup + '\n'
+(ROOT / 'bsky-bot.full.user.js').write_text(full, encoding='utf-8')
+
+print('✅ تم التقسيم + إنشاء bsky-bot.full.user.js (ملف واحد كامل للتثبيت المباشر)')
 for r in requires:
     print('  ', r.split('/')[-1])
 print('الآن: git add . && git commit -m "v1.0.26" && git push')
