@@ -24,6 +24,9 @@
 // @connect      discordapp.com
 // @run-at       document-end
 // @noframes
+// @connect      graph.facebook.com
+// @connect      api.tumblr.com
+// @connect      mastodon.social
 // ==/UserScript==
 
 /* ══════════════════════════════════════════════════════════════════
