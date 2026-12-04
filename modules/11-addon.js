@@ -17,7 +17,19 @@
         gemTextPrompt: 'أنت كاتب محتوى لحساب على Bluesky. اكتب منشوراً واحداً فقط بالعربية المبسطة، أقل من 250 حرفاً، جذاباً وطبيعياً، بدون عنوان وبدون شرح وبدون علامات اقتباس. يمكنك استخدام إيموجي واحد أو اثنين. لا تضف هاشتاجات.',
         gemImageEnabled: true, gemRequireImage: false,
         gemImagePrompt: 'Create a beautiful, high-quality image that visually illustrates this social media post. Do not include any text, letters, logos or watermarks in the image.\nTopic: {topic}\nPost: {post}',
-        gemAccountIdx: -1, gemHistory: []
+        gemAccountIdx: -1, gemHistory: [],
+        /* مزوّد الصور الأساسي (غير Gemini) — وGemini يبقى احتياطياً إذا فشل/انتهى الحد */
+        imgProvider: 'huggingface', imgProviderModel: 'black-forest-labs/FLUX.1-schnell', imgFallbackGemini: true,
+        /* نمط الصورة: ai = صورة بالذكاء الاصطناعي | card = بطاقة نص بإطار مزدوج واسم الحساب أعلاها */
+        gemImageMode: 'ai', gemCardTitle: '',
+        gemCardStyle: 'rotate', gemCardIdx: 0, gemCardTashkeel: true,
+        gemCrossTG: false, gemCrossMast: false, gemCrossNoCaption: false
+    };
+    const IMG_PROVIDERS = {
+        none:        { label: 'بدون (Gemini فقط)', model: '', needKey: false },
+        huggingface: { label: 'Hugging Face (FLUX)', model: 'black-forest-labs/FLUX.1-schnell', needKey: true },
+        openai:      { label: 'OpenAI (gpt-image-1)', model: 'gpt-image-1', needKey: true },
+        pollinations:{ label: 'Pollinations (مجاني)', model: 'flux', needKey: false }
     };
     Object.keys(GEM_DEFAULTS).forEach(k => {
         NS.defaultState[k] = JSON.parse(JSON.stringify(GEM_DEFAULTS[k]));
@@ -268,7 +280,7 @@
         return clip(text, 280);
     };
 
-    NS.gemMakeImage = async function (topic, post) {
+    NS.gemMakeImageGemini = async function (topic, post) {
         const s = NS.state;
         const key = (await NS.getSecret('gemImageKey')) || (await NS.getSecret('gemTextKey'));
         if (!key) throw new Error('مفتاح Gemini للصورة غير محفوظ');
@@ -294,6 +306,210 @@
         const bin = atob(b64), u8 = new Uint8Array(bin.length);
         for (let i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
         return shrink(new Blob([u8], { type: mime }));
+    };
+
+    /* ═══════════════════ مزوّدو الصور (غير Gemini) + احتياطي Gemini ═══════════════════ */
+    // طلب يرجع Blob (NS.http يرجع نصاً فقط)
+    function httpBlob(url, opts) {
+        opts = opts || {};
+        if (typeof GM_xmlhttpRequest !== 'function') {
+            return fetch(url, { method: opts.method || 'GET', headers: opts.headers, body: opts.body }).then(async r => ({ ok: r.ok, status: r.status, blob: await r.blob() }));
+        }
+        return new Promise((resolve, reject) => {
+            try {
+                GM_xmlhttpRequest({
+                    method: opts.method || 'GET', url, headers: opts.headers || {}, data: opts.body,
+                    responseType: 'blob', timeout: Number(opts.timeout) || 240000,
+                    onload: r => resolve({ ok: r.status >= 200 && r.status < 300, status: r.status, blob: r.response }),
+                    onerror: () => reject(new Error('خطأ في الشبكة')),
+                    ontimeout: () => reject(new Error('انتهت مهلة الطلب'))
+                });
+            } catch (e) { reject(e); }
+        });
+    }
+    function b64ToBlob(b64, mime) {
+        const bin = atob(b64), u8 = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
+        return new Blob([u8], { type: mime || 'image/png' });
+    }
+    async function blobErr(name, r) {
+        let t = ''; try { t = r.blob ? await r.blob.text() : ''; } catch (e) {}
+        const e = new Error(`${name} ${r.status}: ${t.slice(0, 160)}`); e.status = r.status; return e;
+    }
+
+    async function imgFromProvider(provider, model, key, prompt) {
+        if (provider === 'huggingface') {
+            if (!/^[\w.\-]+\/[\w.\-]+$/.test(model)) throw new Error('اسم موديل Hugging Face غير صالح (مثال: black-forest-labs/FLUX.1-schnell)');
+            const r = await httpBlob(`https://router.huggingface.co/hf-inference/models/${model}`, {
+                method: 'POST', headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + key, 'Accept': 'image/png' },
+                body: JSON.stringify({ inputs: prompt })
+            });
+            if (!r.ok) throw await blobErr('HuggingFace', r);
+            if (!r.blob || !/^image\//.test(r.blob.type)) throw new Error('HuggingFace: الرد ليس صورة');
+            return r.blob;
+        }
+        if (provider === 'openai') {
+            if (!/^[\w.\-]+$/.test(model)) throw new Error('اسم موديل OpenAI غير صالح');
+            const body = { model, prompt, n: 1, size: '1024x1024' };
+            if (/^dall-e/i.test(model)) body.response_format = 'b64_json';
+            const r = await NS.http('https://api.openai.com/v1/images/generations', {
+                method: 'POST', timeout: 240000,
+                headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + key }, body: JSON.stringify(body)
+            });
+            const t = await r.text();
+            if (!r.ok) { const e = new Error(`OpenAI ${r.status}: ${t.slice(0, 160)}`); e.status = r.status; throw e; }
+            let j; try { j = JSON.parse(t); } catch (e) { throw new Error('استجابة OpenAI غير صالحة'); }
+            const d = j.data && j.data[0];
+            if (d && d.b64_json) return b64ToBlob(d.b64_json, 'image/png');
+            if (d && d.url) { const x = await httpBlob(d.url); if (x.ok) return x.blob; }
+            throw new Error('OpenAI: لم تُرجَع صورة');
+        }
+        if (provider === 'pollinations') {
+            const q = new URLSearchParams({ width: '1024', height: '1024', nologo: 'true', model: model || 'flux', seed: String(Math.floor(Math.random() * 1e9)) });
+            const headers = key ? { 'Authorization': 'Bearer ' + key } : {};
+            const r = await httpBlob(`https://image.pollinations.ai/prompt/${encodeURIComponent(prompt.slice(0, 900))}?${q}`, { headers });
+            if (!r.ok) throw await blobErr('Pollinations', r);
+            if (!r.blob || !/^image\//.test(r.blob.type)) throw new Error('Pollinations: الرد ليس صورة');
+            return r.blob;
+        }
+        throw new Error('مزوّد صور غير معروف: ' + provider);
+    }
+
+    /* ═══════════════════ بطاقة نص بإطار مزدوج (نفس ستايل الصورة المرجعية) ═══════════════════ */
+    const CARD_STYLES = {
+        classic: { label: 'كلاسيك (كريمي)', bg: '#f6f0e1', panel: '#fbfbfd', frame: '#3d3a35', line: '#b9a77a', title: '#111111', text: '#16161a' },
+        dark:    { label: 'داكن',          bg: '#07070a', panel: '#15151b', frame: '#8d8d99', line: '#c9a95c', title: '#f2f2f2', text: '#f4f4f6' },
+        green:   { label: 'أخضر',          bg: '#0c2b21', panel: '#11523f', frame: '#d9c27a', line: '#8fb9a5', title: '#f3ecd0', text: '#f7f3e3' },
+        gold:    { label: 'ذهبي',          bg: '#2b1f08', panel: ['#f7e7a8', '#dcb55c'], frame: '#6b4e0f', line: '#8a6a1c', title: '#f5e3a0', text: '#2b1d03' },
+        paper:   { label: 'ورقة قديمة',    bg: '#c9b183', panel: ['#f1e4c3', '#e4d1a2'], frame: '#5b4326', line: '#8c6c43', title: '#3b2a14', text: '#3b2a14' }
+    };
+    NS.gemCardStyles = CARD_STYLES;
+    NS.gemPickCardStyle = function () {
+        const s = NS.state, ids = Object.keys(CARD_STYLES), v = s.gemCardStyle;
+        if (CARD_STYLES[v]) return v;
+        if (v === 'random') return ids[Math.floor(Math.random() * ids.length)];
+        const i = (Number(s.gemCardIdx) || 0) % ids.length;   // rotate
+        s.gemCardIdx = i + 1;
+        return ids[i];
+    };
+
+    NS.gemMakeFrameCard = async function (text, title, styleId) {
+        const W = 1080, H = 1350, st = CARD_STYLES[styleId] || CARD_STYLES.classic;
+        const FONT = "'Cairo','Tajawal','Noto Naskh Arabic','Noto Sans Arabic','Segoe UI',Tahoma,Arial,sans-serif";
+        const cv = document.createElement('canvas'); cv.width = W; cv.height = H;
+        const g = cv.getContext('2d');
+        g.fillStyle = st.bg; g.fillRect(0, 0, W, H);
+        const frame = (x, y, w, h, r) => {
+            g.beginPath();
+            g.moveTo(x + r, y); g.lineTo(x + w - r, y); g.arc(x + w, y, r, Math.PI, Math.PI / 2, true);
+            g.lineTo(x + w, y + h - r); g.arc(x + w, y + h, r, -Math.PI / 2, Math.PI, true);
+            g.lineTo(x + r, y + h); g.arc(x, y + h, r, 0, -Math.PI / 2, true);
+            g.lineTo(x, y + r); g.arc(x, y, r, Math.PI / 2, 0, true);
+            g.closePath();
+        };
+        frame(44, 44, W - 88, H - 88, 34);
+        if (Array.isArray(st.panel)) {
+            const lg = g.createLinearGradient(0, 0, W, H); lg.addColorStop(0, st.panel[0]); lg.addColorStop(1, st.panel[1]); g.fillStyle = lg;
+        } else g.fillStyle = st.panel;
+        g.fill(); g.strokeStyle = st.frame; g.lineWidth = 7; g.stroke();
+        frame(70, 70, W - 140, H - 140, 20);
+        g.strokeStyle = st.line; g.lineWidth = 2.5; g.stroke();
+
+        g.direction = 'rtl'; g.textAlign = 'center'; g.textBaseline = 'middle';
+        title = String(title || '').trim();
+        if (title) {
+            let ts = 60; g.font = `800 ${ts}px ${FONT}`;
+            while (g.measureText(title).width > W - 300 && ts > 28) { ts -= 2; g.font = `800 ${ts}px ${FONT}`; }
+            const tw = g.measureText(title).width;
+            g.fillStyle = st.bg; g.fillRect(W / 2 - tw / 2 - 26, 44 - ts * 0.75, tw + 52, ts * 1.5);
+            g.fillStyle = st.title; g.fillText(title, W / 2, 48);
+        }
+        const maxW = W - 320, maxH = H - 420;
+        const wrap = (t, fs) => {
+            g.font = `700 ${fs}px ${FONT}`;
+            const lines = [];
+            String(t).split(/\n/).forEach(par => {
+                let cur = '';
+                par.split(/\s+/).filter(Boolean).forEach(w => {
+                    const test = cur ? cur + ' ' + w : w;
+                    if (g.measureText(test).width > maxW && cur) { lines.push(cur); cur = w; } else cur = test;
+                });
+                lines.push(cur);
+            });
+            return lines;
+        };
+        // تشكيل كامل يزيد ارتفاع السطر قليلاً
+        const lhk = /[ً-ْ]/.test(text) ? 2.05 : 1.8;
+        let fs = 62, lines = wrap(text, fs);
+        while (lines.length * fs * lhk > maxH && fs > 28) { fs -= 3; lines = wrap(text, fs); }
+        const lh = fs * lhk, y0 = H / 2 - (lines.length * lh) / 2 + lh / 2;
+        g.font = `700 ${fs}px ${FONT}`; g.fillStyle = st.text;
+        lines.forEach((ln, i) => g.fillText(ln, W / 2, y0 + i * lh));
+        return new Promise(r => cv.toBlob(r, 'image/png'));
+    };
+
+    /* ───────── تشكيل تلقائي بـ Gemini (مع تحقق أن الكلمات لم تتغيّر) ───────── */
+    const DIAC = /[ً-ْٰـ]/g;
+    NS.gemTashkeel = async function (text) {
+        const key = await NS.getSecret('gemTextKey');
+        if (!key) throw new Error('مفتاح Gemini للنص غير محفوظ');
+        const j = await gemCall(NS.state.gemTextModel, key, 'generateContent', {
+            systemInstruction: { parts: [{ text: 'أنت مدقق لغوي عربي. أضف التشكيل الكامل (الفتحة والضمة والكسرة والسكون والشدة والتنوين) إلى النص العربي المعطى مع الحفاظ على الكلمات والترتيب وعلامات الترقيم والأرقام والإيموجي كما هي تماماً. لا تغيّر ولا تضف ولا تحذف أي حرف. أعد النص المشكّل فقط بدون أي شرح أو علامات اقتباس.' }] },
+            contents: [{ role: 'user', parts: [{ text }] }],
+            generationConfig: { temperature: 0.1, maxOutputTokens: 2048 }
+        });
+        const out = cleanPost(partsText(j));
+        const norm = t => t.replace(DIAC, '').replace(/\s+/g, '');
+        if (!out || norm(out) !== norm(text)) throw new Error('التشكيل غيّر النص — استُخدم الأصل');
+        return out;
+    };
+
+    // الأساسي أولاً (غير Gemini) ← عند أي فشل (حد/حصة/شبكة/مفتاح) ينتقل تلقائياً إلى Gemini
+    NS.gemMakeImage = async function (topic, post) {
+        const s = NS.state;
+        if (s.gemImageMode === 'card') {
+            let title = String(s.gemCardTitle || '').trim();
+            if (!title && s.myHandle) title = '@' + s.myHandle;
+            let cardText = post;
+            if (s.gemCardTashkeel !== false && /[\u0600-\u06FF]/.test(post)) {
+                try { cardText = await NS.gemTashkeel(post); }
+                catch (e) { NS.pushLog('gemini-fail', '⚠️ تعذّر التشكيل: ' + e.message); }
+            }
+            const styleId = NS.gemPickCardStyle();
+            const raw = await NS.gemMakeFrameCard(cardText, title, styleId);
+            NS._lastImgSource = 'بطاقة نص';
+            NS.pushLog('gemini', `🪧 بطاقة نمط «${CARD_STYLES[styleId].label}»`);
+            return shrink(raw);
+        }
+        const provider = String(s.imgProvider || 'none');
+        const prompt = String(s.gemImagePrompt || '').replace(/\{topic\}/g, topic).replace(/\{post\}/g, post);
+        let primaryErr = null;
+        if (provider !== 'none' && IMG_PROVIDERS[provider]) {
+            try {
+                const meta = IMG_PROVIDERS[provider];
+                const key = await NS.getSecret('imgProviderKey');
+                if (meta.needKey && !key) throw new Error('مفتاح ' + meta.label + ' غير محفوظ');
+                const model = String(s.imgProviderModel || '').trim() || meta.model;
+                const raw = await imgFromProvider(provider, model, key || '', prompt);
+                const blob = await shrink(raw);
+                NS._lastImgSource = meta.label;
+                NS.pushLog('gemini', `🖼️ صورة من ${meta.label}`);
+                return blob;
+            } catch (e) {
+                primaryErr = e;
+                if (s.imgFallbackGemini === false) throw e;
+                NS.pushLog('gemini-fail', `⚠️ فشل ${IMG_PROVIDERS[provider].label}: ${e.message} — التحويل إلى Gemini`);
+            }
+        }
+        try {
+            const blob = await NS.gemMakeImageGemini(topic, post);
+            NS._lastImgSource = 'Gemini';
+            if (primaryErr) NS.pushLog('gemini', '🖼️ صورة من Gemini (احتياطي)');
+            return blob;
+        } catch (e2) {
+            if (primaryErr) throw new Error(`فشل المزوّد الأساسي (${primaryErr.message}) وفشل Gemini (${e2.message})`);
+            throw e2;
+        }
     };
 
     NS._gemBusy = false;
@@ -328,8 +544,10 @@
             if (blob) NS.mediaBlobs.set(id, blob);
             const ok = await NS.publishScheduledPost({
                 id, text, hasMedia: !!blob, mediaType: 'image',
-                mediaAlt: ('صورة مولّدة بالذكاء الاصطناعي: ' + topic).slice(0, 300),
-                accountIdx: Number.isInteger(s.gemAccountIdx) ? s.gemAccountIdx : -1
+                mediaAlt: (NS._lastImgSource === 'بطاقة نص' ? text : 'صورة مولّدة بالذكاء الاصطناعي: ' + topic).slice(0, 300),
+                accountIdx: Number.isInteger(s.gemAccountIdx) ? s.gemAccountIdx : -1,
+                crossTargets: blob ? [s.gemCrossTG && 'Telegram', s.gemCrossMast && 'Mastodon'].filter(Boolean) : [],
+                crossNoCaption: !!(s.gemCrossNoCaption && s.gemImageMode === 'card')
             });
             if (!ok) throw new Error('فشل النشر (راجع السجل)');
             s.gemIdx = (Number(s.gemIdx) || 0) + 1;
@@ -403,9 +621,36 @@
             ${chk('b11-gem-reqimg', 'gemRequireImage', 'لا تنشر إذا فشل توليد الصورة')}
             <label style="font-size:10px;">🎨 تعليمات الصورة ({topic} = الموضوع، {post} = نص المنشور):</label>
             <textarea id="b11-gem-imgp" rows="3" class="b11-textarea">${esc(s.gemImagePrompt)}</textarea>
+            <label style="font-size:10px;">🖼️ نمط الصورة:</label>
+            <select id="b11-gem-imode" class="b11-textarea" style="padding:6px 8px;">
+                <option value="ai" ${s.gemImageMode !== 'card' ? 'selected' : ''}>🎨 صورة بالذكاء الاصطناعي</option>
+                <option value="card" ${s.gemImageMode === 'card' ? 'selected' : ''}>🪧 بطاقة نص بإطار (النص مكتوب على الصورة)</option>
+            </select>
+            <label style="font-size:10px;">🎭 نمط البطاقة:</label>
+            <select id="b11-gem-cstyle" class="b11-textarea" style="padding:6px 8px;">
+                <option value="rotate" ${s.gemCardStyle === 'rotate' ? 'selected' : ''}>🔁 تدوير بالترتيب</option>
+                <option value="random" ${s.gemCardStyle === 'random' ? 'selected' : ''}>🎲 عشوائي</option>
+                ${Object.keys(CARD_STYLES).map(k => `<option value="${k}" ${s.gemCardStyle === k ? 'selected' : ''}>${CARD_STYLES[k].label}</option>`).join('')}
+            </select>
+            ${chk('b11-gem-tash', 'gemCardTashkeel', '✒️ تشكيل تلقائي للنص على البطاقة (يستهلك طلب Gemini إضافي)')}
+            <div style="border:1px dashed #475569;border-radius:6px;padding:6px;margin:4px 0;">
+                <div style="font-size:10px;color:#a78bfa;">📤 نشر نفس الصورة/البطاقة تلقائياً على:</div>
+                ${chk('b11-gem-xtg', 'gemCrossTG', 'Telegram')}
+                ${chk('b11-gem-xmast', 'gemCrossMast', 'Mastodon')}
+                ${chk('b11-gem-xcap', 'gemCrossNoCaption', 'البطاقة فقط بدون نص مرفق (وضع البطاقة)')}
+                ${hint('تُستخدم بيانات Telegram/Mastodon المحفوظة في إعدادات النشر المتقاطع، ولا يلزم تفعيل النشر المتقاطع العام.')}
+            </div>
+            <input type="text" id="b11-gem-ctitle" value="${esc(s.gemCardTitle)}" placeholder="اسم الحساب أعلى البطاقة (فارغ = @handle)">
+            <div style="border:1px dashed #475569;border-radius:6px;padding:6px;margin:4px 0;">
+                <div style="font-size:10px;color:#a78bfa;">🎨 مزوّد الصور الأساسي (Gemini يصبح احتياطياً)</div>
+                <select id="b11-img-prov" class="b11-textarea" style="padding:6px 8px;">${Object.keys(IMG_PROVIDERS).map(k => `<option value="${k}" ${s.imgProvider === k ? 'selected' : ''}>${IMG_PROVIDERS[k].label}</option>`).join('')}</select>
+                <input type="text" id="b11-img-pmodel" value="${esc(s.imgProviderModel)}" placeholder="موديل المزوّد" style="direction:ltr;">
+                <input type="password" id="b11-img-pkey" placeholder="${NS.hasSecret('imgProviderKey') ? '•••••• مفتاح المزوّد محفوظ — اكتب جديداً للتغيير' : 'مفتاح المزوّد (HF: hf_… | OpenAI: sk-… | Pollinations: اختياري)'}" autocomplete="off">
+                ${chk('b11-img-fb', 'imgFallbackGemini', '↩️ إذا فشل/انتهى الحد → استخدم Gemini تلقائياً')}
+            </div>
             <div class="b11-btn-row">
                 <input type="text" id="b11-gem-tmodel" value="${esc(s.gemTextModel)}" placeholder="موديل النص" style="direction:ltr;">
-                <input type="text" id="b11-gem-imodel" value="${esc(s.gemImageModel)}" placeholder="موديل الصورة" style="direction:ltr;">
+                <input type="text" id="b11-gem-imodel" value="${esc(s.gemImageModel)}" placeholder="موديل صورة Gemini (احتياطي)" style="direction:ltr;">
             </div>
             <input type="password" id="b11-gem-tkey" placeholder="${NS.hasSecret('gemTextKey') ? '•••••• مفتاح النص محفوظ — اكتب جديداً للتغيير' : 'مفتاح Gemini لكتابة المنشور (AIza…)'}" autocomplete="off">
             <input type="password" id="b11-gem-ikey" placeholder="${NS.hasSecret('gemImageKey') ? '•••••• مفتاح الصورة محفوظ — اكتب جديداً للتغيير' : 'مفتاح Gemini للصورة (فارغ = نفس مفتاح النص)'}" autocomplete="off">
@@ -450,7 +695,10 @@
         const hasT = NS.hasSecret('gemTextKey'), hasI = NS.hasSecret('gemImageKey');
         const every = Math.max(15, Number(s.gemEveryMin) || 180) * 60000;
         const next = s.gemEnabled ? new Date((Number(s.gemLast) || Date.now()) + every).toLocaleString('ar-EG') : '—';
-        el.innerHTML = `🔑 النص: ${hasT ? '✅' : '❌'} | الصورة: ${hasI ? '✅' : (hasT ? '↩️ نفس مفتاح النص' : '❌')}<br>` +
+        const pv = IMG_PROVIDERS[s.imgProvider], hasP = NS.hasSecret('imgProviderKey');
+        el.innerHTML = `🔑 النص: ${hasT ? '✅' : '❌'} | صورة Gemini: ${hasI ? '✅' : (hasT ? '↩️ نفس مفتاح النص' : '❌')}<br>` +
+            `🎨 الصور الأساسية: ${pv && s.imgProvider !== 'none' ? pv.label + ' ' + (pv.needKey ? (hasP ? '✅' : '❌ بلا مفتاح') : '✅') + (s.imgFallbackGemini !== false ? ' ← احتياطي Gemini' : '') : 'Gemini فقط'}` +
+            (NS._lastImgSource ? ` | آخر صورة: ${NS.esc(NS._lastImgSource)}` : '') + `<br>` +
             `⏭️ المنشور القادم: ${next}` +
             (s.gemFails ? `<br><span style="color:#ef4444">إخفاقات متتالية: ${s.gemFails}</span>` : '');
     };
@@ -472,6 +720,21 @@
         chk('b11-gem-en', 'gemEnabled', on => { if (on) { NS.state.gemLast = Date.now(); NS.state.gemFails = 0; } NS.renderGemStatus(); });
         chk('b11-gem-img', 'gemImageEnabled');
         chk('b11-gem-reqimg', 'gemRequireImage');
+        chk('b11-img-fb', 'imgFallbackGemini');
+        txt('b11-gem-ctitle', 'gemCardTitle');
+        chk('b11-gem-tash', 'gemCardTashkeel'); chk('b11-gem-xtg', 'gemCrossTG'); chk('b11-gem-xmast', 'gemCrossMast'); chk('b11-gem-xcap', 'gemCrossNoCaption');
+        const cst = $('b11-gem-cstyle');
+        if (cst) cst.onchange = e => { NS.state.gemCardStyle = e.target.value; NS.saveSettings(); };
+        const imode = $('b11-gem-imode');
+        if (imode) imode.onchange = e => { NS.state.gemImageMode = e.target.value; NS.saveSettings(); };
+        txt('b11-img-pmodel', 'imgProviderModel');
+        const ipv = $('b11-img-prov');
+        if (ipv) ipv.onchange = e => {
+            NS.state.imgProvider = e.target.value;
+            const m = $('b11-img-pmodel');
+            if (m && IMG_PROVIDERS[e.target.value]) { m.value = IMG_PROVIDERS[e.target.value].model; NS.state.imgProviderModel = m.value; }
+            NS.saveSettings(); NS.renderGemStatus();
+        };
         txt('b11-gem-topics', 'gemTopics'); txt('b11-gem-sys', 'gemTextPrompt'); txt('b11-gem-imgp', 'gemImagePrompt');
         txt('b11-gem-tmodel', 'gemTextModel'); txt('b11-gem-imodel', 'gemImageModel');
 
@@ -487,7 +750,7 @@
         const save = $('b11-gem-save');
         if (save) save.onclick = async () => {
             let n = 0;
-            for (const [id, name] of [['b11-gem-tkey', 'gemTextKey'], ['b11-gem-ikey', 'gemImageKey']]) {
+            for (const [id, name] of [['b11-gem-tkey', 'gemTextKey'], ['b11-gem-ikey', 'gemImageKey'], ['b11-img-pkey', 'imgProviderKey']]) {
                 const el = $(id);
                 if (el && el.value.trim()) { await NS.setSecret(name, el.value.trim()); el.value = ''; el.placeholder = '•••••• محفوظ — اكتب جديداً للتغيير'; n++; }
             }

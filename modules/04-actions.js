@@ -134,7 +134,8 @@
                         text: parts[0],
                         mediaFile: mediaFile,
                         mediaType: post.mediaType,
-                        mediaAlt: post.mediaAlt || ''
+                        mediaAlt: post.mediaAlt || '',
+                        targets: post.crossTargets, captionless: !!post.crossNoCaption
                     });
                 } catch (e) {
                     NS.pushLog('crosspost-fail', '❌ ' + e.message);

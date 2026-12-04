@@ -25,6 +25,9 @@
 // @connect      discord.com
 // @connect      discordapp.com
 // @connect      generativelanguage.googleapis.com
+// @connect      router.huggingface.co
+// @connect      api.openai.com
+// @connect      image.pollinations.ai
 // @connect      graph.facebook.com
 // @connect      api.tumblr.com
 // @connect      mastodon.social

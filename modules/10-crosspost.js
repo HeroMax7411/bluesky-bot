@@ -181,13 +181,17 @@
     }
 
     // ── الواجهة العامة ──
-    NS.crossPost = async function ({ text, mediaFile, mediaType, mediaAlt, texts }) {
+    // targets: منصات تُنشر حتى لو النشر المتقاطع العام مغلق (مثل ['Telegram','Mastodon'])
+    // captionless: بدون نص مرفق مع الصورة للمنصات المحددة في targets (النص مكتوب على البطاقة)
+    NS.crossPost = async function ({ text, mediaFile, mediaType, mediaAlt, texts, targets, captionless }) {
         const s = NS.state;
-        if (!s.crossPostEnabled) return {};
+        const tg = Array.isArray(targets) ? targets : [];
+        if (!s.crossPostEnabled && !tg.length) return {};
         const firstPart = String(text || '').split(/\n[ \t]*---[ \t]*\n/)[0].trim();
         if (!firstPart && !mediaFile) return {};
 
-        const tx = k => String((texts && texts[k]) || firstPart);   // نص مخصّص لكل منصة (اختياري)
+        const tx = k => (captionless && mediaFile && tg.includes(k)) ? '' : String((texts && texts[k]) || firstPart);   // نص مخصّص لكل منصة (اختياري)
+        const on = k => (s.crossPostEnabled && s['crossPost' + k]) || tg.includes(k);
         const tasks = [];
         const results = {};
         const run = (key, fn) => {
@@ -197,10 +201,10 @@
             })());
         };
 
-        if (s.crossPostTelegram) run('Telegram', () => crossToTelegram(tx('Telegram'), mediaFile, mediaType));
-        if (s.crossPostMastodon) run('Mastodon', () => crossToMastodon(tx('Mastodon'), mediaFile, mediaType, mediaAlt));
+        if (on('Telegram')) run('Telegram', () => crossToTelegram(tx('Telegram'), mediaFile, mediaType));
+        if (on('Mastodon')) run('Mastodon', () => crossToMastodon(tx('Mastodon'), mediaFile, mediaType, mediaAlt));
         if (s.crossPostTumblr)   run('Tumblr',   () => crossToTumblr(tx('Tumblr'), mediaFile, mediaType));
-        if (s.crossPostFacebook) run('Facebook', () => crossToFacebook(tx('Facebook'), mediaFile, mediaType));
+        if (on('Facebook')) run('Facebook', () => crossToFacebook(tx('Facebook'), mediaFile, mediaType));
 
         await Promise.all(tasks);
         return results;
